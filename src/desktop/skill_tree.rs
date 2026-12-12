@@ -20,7 +20,7 @@ use crate::{
 /// Node size and the gaps between columns and rows, at the default text size.
 const NODE: f32 = 58.;
 const ROW_GAP: f32 = 24.;
-const IDLE_LINK: u32 = 0x52646b;
+const IDLE_LINK: u32 = 0x516471;
 use super::{FLAVOUR as DESCRIPTION, GAIN, LOSS};
 
 /// The tabs under the attributes on the character sheet.

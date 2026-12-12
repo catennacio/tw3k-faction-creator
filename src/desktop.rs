@@ -79,13 +79,13 @@ use officer_library::{CourtView, Leave};
 const PORTRAIT_WINDOW: usize = 24;
 // The app's palette. Interface code uses only these; the game-replica tooltips and
 // character sheet keep the game's own colours, named in their modules.
-const INK: u32 = 0x0d1418;
-const RAIL: u32 = 0x111b20;
-const CARD: u32 = 0x16242b;
-const LIFT: u32 = 0x1f3139;
-const LINE: u32 = 0x2e434c;
+const INK: u32 = 0x0d141a;
+const RAIL: u32 = 0x101a22;
+const CARD: u32 = 0x15232e;
+const LIFT: u32 = 0x1e303c;
+const LINE: u32 = 0x2d4251;
 const PAPER: u32 = 0xece3cf;
-const MUTED: u32 = 0xa8b5b2;
+const MUTED: u32 = 0xa8b4b7;
 const GOLD: u32 = 0xd9b46a;
 /// The most the Starting gold field accepts.
 const MAX_STARTING_GOLD: u32 = 1_000_000_000;
@@ -96,7 +96,7 @@ const CINNABAR: u32 = 0xeb967e;
 const SELECTED_LINE: u32 = 0x806742;
 const SELECTED_FILL: u32 = 0x343122;
 /// A control's border under the pointer.
-const HOVER_LINE: u32 = 0x5a707a;
+const HOVER_LINE: u32 = 0x597080;
 /// The track of a switch that is on.
 const SWITCH_ON: u32 = 0x3f7f66;
 /// The dimming behind popups and the busy overlay.
@@ -5916,7 +5916,7 @@ const MAX_MAP_ZOOM: f32 = 5.;
 
 /// The app icon's colours, for the founder's banner backdrop. The banner cloth takes
 /// the faction's own colours.
-const ICON_TILE: u32 = 0x1c2f38;
+const ICON_TILE: u32 = 0x1b2e3b;
 const ICON_BRONZE: u32 = 0xc49a5c;
 const ICON_FINIAL: u32 = 0xe0c07c;
 
