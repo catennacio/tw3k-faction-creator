@@ -513,6 +513,8 @@ impl Render for Note {
 /// an optional closing line, gold when it marks the player's own choice.
 #[derive(Clone)]
 pub(super) struct MapCard {
+    /// A line above the title: a settlement's commandery, with the name under it.
+    pub kicker: Option<String>,
     pub title: String,
     pub lines: Vec<(&'static str, String)>,
     pub note: Option<String>,
@@ -601,10 +603,18 @@ impl Render for MapCard {
         frame()
             .w(ui_length(280.))
             .gap_1()
+            .when_some(self.kicker.clone(), |card, kicker| {
+                card.child(
+                    body(kicker)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(PAPER)),
+                )
+            })
             .child(
-                body(self.title.clone())
+                // Names stand out in gold, like the player's own start; under a commandery,
+                // a settlement's name is smaller.
+                if self.kicker.is_some() { caption(self.title.clone()).mt(gpui::px(-2.)) } else { body(self.title.clone()) }
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    // Names stand out in gold, like the player's own start.
                     .text_color(rgb(GOLD)),
             )
             .child(self.details(true))

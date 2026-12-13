@@ -93,8 +93,8 @@ const MAX_STARTING_GOLD: u32 = 1_000_000_000;
 const GOLD_HOVER: u32 = 0xe6c584;
 const JADE: u32 = 0x7cc4a3;
 const CINNABAR: u32 = 0xeb967e;
-/// The settlement map's size filters: every settlement, or only cities whose commandery
-/// has one (or no) county, two, or three or more.
+/// The settlement map's size filters: every settlement, or only the cities and counties
+/// of commanderies with one (or no) county, two, or three or more.
 const CITY_SIZES: [&str; 4] = ["Any size", "1 county", "2 counties", "3+ counties"];
 /// The settlement map's kind filters: cities and counties, or either alone.
 const SITE_KINDS: [&str; 3] = ["Cities & counties", "Cities only", "Counties only"];
@@ -481,8 +481,8 @@ struct Editor {
     career_filters: game::career_search::CareerFilters,
     portrait_filters: PortraitFilters,
     city_filter: &'static str,
-    /// Which cities the settlement map shows by their commandery's county count: one of
-    /// [`CITY_SIZES`]. Any but the first hides counties.
+    /// Which settlements the map shows by their commandery's county count: one of
+    /// [`CITY_SIZES`].
     size_filter: &'static str,
     /// Whether the settlement map shows cities, counties or both: one of [`SITE_KINDS`].
     kind_filter: &'static str,
@@ -4939,13 +4939,13 @@ impl Editor {
                     "Rebel-held" => site.owner_label() == "Rebel-held",
                     _ => true,
                 };
+                // Cities and counties alike, by their commandery's county count.
                 let size = self.size_filter == CITY_SIZES[0]
-                    || !site.county
-                        && match counties(site) {
-                            0 | 1 => self.size_filter == CITY_SIZES[1],
-                            2 => self.size_filter == CITY_SIZES[2],
-                            _ => self.size_filter == CITY_SIZES[3],
-                        };
+                    || match counties(site) {
+                        0 | 1 => self.size_filter == CITY_SIZES[1],
+                        2 => self.size_filter == CITY_SIZES[2],
+                        _ => self.size_filter == CITY_SIZES[3],
+                    };
                 let kind = match self.kind_filter {
                     k if k == SITE_KINDS[1] => !site.county,
                     k if k == SITE_KINDS[2] => site.county,
@@ -5234,10 +5234,6 @@ impl Editor {
                                             .on_click(move |_, _, cx| {
                                                 let _ = editor.update(cx, |this, cx| {
                                                     this.kind_filter = kind;
-                                                    // Sizes are cities' alone.
-                                                    if kind == SITE_KINDS[2] {
-                                                        this.size_filter = CITY_SIZES[0];
-                                                    }
                                                     cx.notify();
                                                 });
                                             }),
@@ -5251,7 +5247,6 @@ impl Editor {
                         let editor = cx.weak_entity();
                         action_button("city-size", cx)
                             .small()
-                            .disabled(self.kind_filter == SITE_KINDS[2])
                             .label(selected)
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
@@ -5498,6 +5493,13 @@ impl Editor {
                                 panel()
                                     .gap_2()
                                     .child(caption("SELECTED SETTLEMENT"))
+                                    .when_some(site, |panel, site| {
+                                        panel.child(
+                                            body(self.commandery_name(&site.key))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(PAPER)),
+                                        )
+                                    })
                                     .child(self.heading_in(
                                         site.map_or("Choose a start", |site| &site.name).to_owned(),
                                         SECTION_TITLE_SIZE,
@@ -5684,9 +5686,6 @@ impl Editor {
             })
             .collect();
         let mut lines = Vec::new();
-        if let Some(name) = commandery {
-            lines.push(("Commandery", name.to_owned()));
-        }
         lines.push((
             "Type",
             if county { "County" } else { "City · commandery seat" }.to_owned(),
@@ -5716,6 +5715,7 @@ impl Editor {
         }
         lines.push(("Held by", holder));
         hover_card::MapCard {
+            kicker: Some(self.commandery_name(key)),
             title: name.to_owned(),
             lines,
             note: (!neighbours.is_empty()).then(|| {
@@ -5780,6 +5780,7 @@ impl Editor {
                 (text, lands) => text.clone().or(lands),
             },
             footer: None,
+            kicker: None,
         }
     }
 
@@ -5854,8 +5855,9 @@ impl Editor {
                 .size_full()
                 .rounded_full()
                 .overflow_hidden()
-                .border(self.map_px(1.))
-                .border_color(rgb(secondary))
+                // Ringed in the faction's primary colour.
+                .border(self.map_px(2.))
+                .border_color(rgb(primary))
                 .bg(rgb(INK))
                 .child(icon_banner(primary, secondary, &initials(&self.config.sect_name)).size_full())
         } else if city {
@@ -5912,14 +5914,27 @@ impl Editor {
                         .group_hover("site-marker", |style| style.text_color(rgb(INK))),
                 )
         })
-        // The chosen start keeps its name on the map; every marker's card has the rest.
+        // The chosen start keeps its commandery and, smaller in gold, its name on the map;
+        // every marker's card has the rest.
         .when(current, |marker| {
             marker.child(
                 self.map_label(4., f32::from(site.x) / 892.)
                     .ml(self.map_px(2.))
                     .top(self.map_px(-3.))
                     .rounded(self.map_px(2.))
-                    .child(site.name.clone()),
+                    .py(self.map_px(1.))
+                    .flex()
+                    .flex_col()
+                    .text_size(ui_length(TEXT_TINY * 0.85 * self.marker_scale()))
+                    .line_height(relative(1.25))
+                    .text_color(rgb(PAPER))
+                    .child(self.commandery_name(&site.key))
+                    .child(
+                        div()
+                            .text_size(ui_length(TEXT_TINY * 0.72 * self.marker_scale()))
+                            .text_color(rgb(GOLD))
+                            .child(site.name.clone()),
+                    ),
             )
         })
         .tooltip({
