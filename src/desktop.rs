@@ -5506,7 +5506,7 @@ impl Editor {
                                         if site.is_some() { GOLD } else { PAPER },
                                     ))
                                     .when_some(site, |panel, site| {
-                                        panel.child(self.settlement_card(site, true).details(false))
+                                        panel.child(self.settlement_card(site, true).details(false, true))
                                     }),
                             )
                             .child(caption(format!("{} available", sites.len())))

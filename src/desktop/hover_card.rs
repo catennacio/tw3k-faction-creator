@@ -550,26 +550,28 @@ impl Render for Empty {
 impl MapCard {
     /// The card below its title: the detail lines, the note and the closing line. The right
     /// panel shows these under the chosen settlement's name; `footer` leaves the closing
-    /// line out where the panel already says it.
-    pub(super) fn details(&self, footer: bool) -> Div {
+    /// line out where the panel already says it, and `stacked` puts each label above its
+    /// value for the panel's narrow width.
+    pub(super) fn details(&self, footer: bool, stacked: bool) -> Div {
         col()
             .w_full()
             .gap_1()
             .children(self.lines.iter().map(|(label, value)| {
-                row_ui()
-                    .w_full()
-                    .justify_between()
-                    .items_start()
-                    .gap_3()
-                    .child(caption(*label).flex_shrink_0())
+                let value = body(value.clone()).text_color(rgb(PAPER));
+                if stacked {
+                    // The narrow panel puts each label above its value, so neither wraps
+                    // mid-word.
+                    col().w_full().child(caption(*label)).child(value)
+                } else {
                     // A long value wraps onto more lines rather than running past the edge.
-                    .child(
-                        body(value.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(rgb(PAPER))
-                            .text_right(),
-                    )
+                    row_ui()
+                        .w_full()
+                        .justify_between()
+                        .items_start()
+                        .gap_3()
+                        .child(caption(*label).flex_shrink_0())
+                        .child(value.flex_1().min_w_0().text_right())
+                }
             }))
             .when_some(self.note.as_ref(), |card, text| {
                 card.child(
@@ -617,6 +619,6 @@ impl Render for MapCard {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(GOLD)),
             )
-            .child(self.details(true))
+            .child(self.details(true, false))
     }
 }

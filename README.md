@@ -50,7 +50,7 @@ The editor finds Total War: THREE KINGDOMS in your Steam libraries, including St
 2. **Founder.** On **Court**, create a founder, choose one from your **Officer Library**, or copy a historical character. Set their portrait, class, attributes, career, skills, traits and equipment.
 3. **Court.** Add custom officers or recruit historical ones, up to 99 in all.
 4. **Relationships.** Make officers spouses, parents and children, friends, Oathsworn, rivals or nemeses.
-5. **Settlement.** Pick your starting city on the 190 CE map.
+5. **Settlement.** Pick your starting city or county on the 190 CE map.
 6. **Review & export.** Check the summary, then click **Export mod pack**. Enable the pack in your mod manager, above the campaign base it was built for, and start a new 190 CE campaign.
 
 Click **Save project…** to keep your choices as a JSON file. The editor reopens your last project the next time you launch it.
@@ -198,9 +198,17 @@ Link your founder, officers and any historical character as **Spouse**, **Parent
 
 ### Settlement
 
-![The 190 Expanded map with warlord portraits and Poyang selected](docs/media/starting-settlement.jpg)
+![The 190 Expanded map with warlord portraits, your flag on Haihun and the Poyang commandery highlighted](docs/media/starting-settlement.jpg)
 
-Choose your starting city on the 190 CE map, or search by name, owner or settlement type. Filter by **Unoccupied**, **Han Empire** or **Rebel-held**, and turn on **Warlords** to see each faction's leader on the map. Scroll to zoom and drag to pan. In 190 Expanded the map includes Korea, the northwest and the other added regions.
+Choose your starting city or county on the 190 CE map, or search by name, owner or settlement type. Your faction's flag, marked with its initials, sits on the settlement you pick, beside a label with the commandery and the settlement's name. The panel beside the map shows its type, building level, commandery size and owner, plus the other settlements in its commandery. Lines link the commandery's city to its counties so you can see the whole network.
+
+- **Markers:** a gate marks each city you can choose and a smaller hut marks each county. A blue ring marks a commandery with 2 counties, and a violet ring marks one with 3 or more.
+- **Filters:** choose who holds a settlement (**Unoccupied**, **Han Empire** or **Rebel-held**), whether to show cities, counties or both, and the commandery's size (1, 2, or 3+ counties). Turn on **Warlords** to see each faction's leader on the map.
+- **Moving around:** pinch or use the mouse wheel to zoom. Scroll with two fingers or drag to pan. Clicking a settlement in the list centres the map on it, and the arrow tab on the map's edge hides the panel to give the map more room. The **?** button explains the markers.
+
+![A hover card for the Lean county in the Poyang commandery](docs/media/settlement-hover-card.jpg)
+
+Hover over any marker for its details. Settlements show their level, commandery size and owner, warlord pins show their leader and territory, and towns you can't start in are marked as unavailable. In 190 Expanded the map includes Korea, the northwest and the other added regions.
 
 ### More
 
