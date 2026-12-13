@@ -267,7 +267,7 @@ fn read_map(pack: &Pack, include_pins: bool) -> Result<CampaignMap> {
     let owners = ownership(&romance)?;
     let romance_starts = transferable(&romance)?;
     let records_starts = transferable(&records)?;
-    let map_data = "campaign_maps/3k_dlc07_main_map/map_data.esf";
+    let map_data = crate::startpos::MAP_DATA;
     let map = Document::read(&raw(pack, map_data)?)?;
     let names = game::localization(pack, "text/db/regions.loc")?;
     let region_positions: HashMap<_, _> = map

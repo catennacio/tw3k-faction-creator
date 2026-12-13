@@ -13,6 +13,10 @@ pub(super) struct WarlordPin {
     pub position: (f32, f32),
     pub colours: [u32; 2],
     pub image: Option<Arc<RenderImage>>,
+    /// The base game's leaders: their family, playstyle focus and its description.
+    pub family: Option<&'static str>,
+    pub focus: Option<String>,
+    pub description: Option<String>,
 }
 
 pub(super) fn load(pack: &Pack) -> Vec<WarlordPin> {
@@ -30,6 +34,9 @@ pub(super) fn load(pack: &Pack) -> Vec<WarlordPin> {
                 super::colour(&w.secondary, super::GOLD),
             ],
             image: portrait(&[pack], &w.portrait, &w.portrait).map(render),
+            family: Some(w.family.label()),
+            focus: Some(w.focus.clone()).filter(|focus| !focus.is_empty()),
+            description: Some(w.description.clone()).filter(|text| !text.is_empty()),
         })
         .collect()
 }
@@ -89,6 +96,9 @@ pub(super) fn expanded(
                 position: f.position,
                 colours: f.colours,
                 image,
+                family: None,
+                focus: None,
+                description: None,
             }
         })
         .collect()

@@ -2457,7 +2457,12 @@ impl Interactivity {
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                // TW3K Faction Creator: a Control-scroll, which is how a pinch arrives, zooms
+                // where a view handles it and never scrolls.
+                if phase == DispatchPhase::Bubble
+                    && !event.modifiers.control
+                    && hitbox.should_handle_scroll(window)
+                {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let delta = event.delta.pixel_delta(line_height);

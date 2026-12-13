@@ -22,6 +22,77 @@ const DICTIONARY: u32 = 262_144;
 const LZMA_FILTER_LZMA1EXT: u64 = 0x4000_0000_0000_0002;
 const LZMA1EXT_ALLOW_END_MARKER: u32 = 1;
 
+/// A region as a campaign's Romance start sets it up.
+pub(crate) struct RegionStart {
+    pub key: String,
+    /// The settlement's main building, such as `3k_city_3` or `3k_resource_wood_fish_2`.
+    pub building: Option<String>,
+    /// The faction holding it, or `None` for abandoned land.
+    pub owner: Option<String>,
+    /// Its settlement on the 892 × 702.5 campaign map, counted up from the bottom.
+    pub position: Option<(u16, u16)>,
+}
+
+/// The campaign map's region data, with each settlement's position.
+pub(crate) const MAP_DATA: &str = "campaign_maps/3k_dlc07_main_map/map_data.esf";
+
+/// Every region of a campaign's Romance start, read from `pack`: which commandery each
+/// belongs to, how built-up its settlement begins and who holds it, and from `map` where
+/// its settlement stands.
+pub(crate) fn region_starts(
+    pack: &rpfm_lib::files::pack::Pack,
+    map: &rpfm_lib::files::pack::Pack,
+) -> Result<Vec<RegionStart>> {
+    let map = Document::read(&crate::game::raw(map, MAP_DATA)?)?;
+    let positions: std::collections::HashMap<_, _> = map
+        .find(&map.root, "REGION_DATA")
+        .into_iter()
+        .filter_map(|entry| {
+            let key = map.text(entry.fields().get(1)?)?;
+            let info = map.one(entry, "SETTLEMENT_INFO").ok()?.fields();
+            let x = u16::try_from(map.id(info.get(1)?).ok()?).ok()?;
+            let y = u16::try_from(map.id(info.get(2)?).ok()?).ok()?;
+            Some((key, (x, y)))
+        })
+        .collect();
+    let bytes = crate::game::raw(
+        pack,
+        &format!("campaigns/{}/startpos_romance.esf", crate::config::CAMPAIGN),
+    )?;
+    let (_, world) = crate::trom::campaign_documents(&bytes)?;
+    let factions: std::collections::HashMap<_, _> = world
+        .find(&world.root, "FACTION")
+        .into_iter()
+        .filter_map(|f| Some((world.id(f.fields().first()?).ok()?, world.text(f.fields().get(1)?)?)))
+        .collect();
+    Ok(world
+        .find(&world.root, "REGION")
+        .into_iter()
+        .filter_map(|region| {
+            let fields = region.fields();
+            let key = world.text(fields.get(1)?)?;
+            let building = world
+                .one(region, "SETTLEMENT")
+                .ok()
+                .and_then(|town| world.text(town.fields().get(9)?))
+                .filter(|building| !building.is_empty())
+                .map(str::to_owned);
+            let owner = fields
+                .get(7)
+                .and_then(|n| world.number(n))
+                .and_then(|id| factions.get(&id))
+                .filter(|owner| !owner.is_empty())
+                .map(|owner| (*owner).to_owned());
+            Some(RegionStart {
+                key: key.to_owned(),
+                building,
+                owner,
+                position: positions.get(key).copied(),
+            })
+        })
+        .collect())
+}
+
 pub(crate) fn map_position(site: &Settlement) -> (f32, f32) {
     // The frontend stores normalized hex coordinates. Odd columns are staggered.
     let x = f32::from(site.x) / 891.0;
@@ -770,6 +841,27 @@ pub fn customize(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires the installed game"]
+    fn every_start_has_a_settlement_building_in_the_template() {
+        let game = game::Game::open(&game::discover_game().expect("Three Kingdoms installation"))
+            .unwrap();
+        let regions = super::region_starts(&game::template().unwrap(), &game.pack).unwrap();
+        let cao_cao = regions
+            .iter()
+            .filter(|r| r.owner.as_deref() == Some("3k_main_faction_cao_cao"))
+            .count();
+        assert!(cao_cao > 0, "Cao Cao holds no land");
+        for site in crate::config::SETTLEMENTS.iter() {
+            let region = regions.iter().find(|r| r.key == site.key);
+            assert!(
+                region.is_some_and(|r| r.building.is_some() && r.position.is_some()),
+                "No starting building for {}",
+                site.key
+            );
+        }
+    }
+
     use super::*;
     use crate::{
         config::{CAMPAIGN, MAX_FOUNDER_AGE},
@@ -836,3 +928,4 @@ mod tests {
         Ok(())
     }
 }
+

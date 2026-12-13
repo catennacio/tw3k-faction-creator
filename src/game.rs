@@ -308,6 +308,41 @@ impl Game {
         }
         Ok(loc)
     }
+    /// Commandery, region, building and faction names for the settlement map's hover cards: the base game's
+    /// English text, then any overlay `packs`' own, which win.
+    pub(crate) fn settlement_labels<'a>(
+        &self,
+        packs: impl IntoIterator<Item = &'a Pack>,
+    ) -> Result<Localization> {
+        let wanted = |k: &str| {
+            [
+                "provinces_onscreen_",
+                "regions_onscreen_",
+                "building_culture_variants_name_",
+                "factions_screen_name_",
+            ]
+                .iter()
+                .any(|prefix| k.starts_with(prefix))
+        };
+        let english = open_pack(&self.local_en)?;
+        let mut loc = localization(&english, "text/db/provinces__.loc")?;
+        loc.extend(localization(&english, "text/db/regions__.loc")?);
+        loc.extend(localization(&english, "text/db/factions__.loc")?);
+        loc.extend(localization(&english, "text/db/building_culture_variants__.loc")?);
+        loc.retain(|k, _| wanted(k));
+        for pack in packs {
+            let mut paths = pack
+                .files()
+                .keys()
+                .filter(|p| p.ends_with(".loc"))
+                .collect::<Vec<_>>();
+            paths.sort();
+            for path in paths {
+                loc.extend(localization(pack, path)?.into_iter().filter(|(k, _)| wanted(k)));
+            }
+        }
+        Ok(loc)
+    }
     /// Opens the installed base game. Campaign overlays are selected by each project.
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, &|_| {})

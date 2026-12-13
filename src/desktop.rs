@@ -20,6 +20,7 @@ use gpui::{
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    menu::DropdownMenu as _,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
@@ -92,6 +93,15 @@ const MAX_STARTING_GOLD: u32 = 1_000_000_000;
 const GOLD_HOVER: u32 = 0xe6c584;
 const JADE: u32 = 0x7cc4a3;
 const CINNABAR: u32 = 0xeb967e;
+/// The settlement map's size filters: every settlement, or only cities whose commandery
+/// has one (or no) county, two, or three or more.
+const CITY_SIZES: [&str; 4] = ["Any size", "1 county", "2 counties", "3+ counties"];
+/// The settlement map's kind filters: cities and counties, or either alone.
+const SITE_KINDS: [&str; 3] = ["Cities & counties", "Cities only", "Counties only"];
+/// The ring around a selectable city whose commandery has two counties.
+const LARGE_CITY: u32 = 0x7fb2e5;
+/// The ring around a selectable city whose commandery has three or more counties.
+const GREAT_CITY: u32 = 0xb89ce6;
 /// The border and fill of a selected control, tile or the founder's card.
 const SELECTED_LINE: u32 = 0x806742;
 const SELECTED_FILL: u32 = 0x343122;
@@ -196,6 +206,10 @@ struct Library {
     trom_art: Option<[usize; 2]>,
     /// Class descriptions by subtype, for the career card.
     class_text: std::collections::BTreeMap<String, String>,
+    /// Commandery and building names for the settlement map's hover cards.
+    settlement_text: game::Localization,
+    /// Every region of the base campaign with its settlement's main building at the start.
+    regions: Vec<crate::startpos::RegionStart>,
 }
 
 struct ExpandedMap {
@@ -206,6 +220,10 @@ struct ExpandedMap {
     mtu_art: Option<(usize, Arc<Pack>)>,
     careers: Result<Vec<Career>, String>,
     catalog: Result<CharacterCatalog, String>,
+    /// 190 Expanded's own commandery and building names, over the base game's.
+    settlement_text: game::Localization,
+    /// Every region of 190 Expanded's campaign with its settlement's main building.
+    regions: Vec<crate::startpos::RegionStart>,
 }
 
 struct CharacterCatalog {
@@ -337,6 +355,8 @@ fn rail_icon(key: &str) -> Option<&'static [u8]> {
         "icons/relationships.svg" => icon!(r#"<circle cx="7.5" cy="7" r="3" stroke="none"/><circle cx="16.5" cy="7" r="3" stroke="none"/><path d="M1.5 19.5Q1.5 13 7.5 13Q10.5 13 12 14.6Q13.5 13 16.5 13Q22.5 13 22.5 19.5Z" stroke="none"/>"#),
         // A walled city gate under a tiered roof.
         "icons/settlement.svg" => icon!(r#"<path d="M2 9.5L12 4L22 9.5Z"/><path d="M4 11.5H20V21H14.5V16.5Q14.5 14 12 14Q9.5 14 9.5 16.5V21H4Z" stroke="none"/><path d="M2.5 21H21.5" fill="none"/>"#),
+        // A county: one thatched hut, its door open, simpler than the city's walled gate.
+        "icons/county.svg" => icon!(r#"<path d="M2.5 12L12 4.5L21.5 12Z"/><path d="M6 12.5H18V20.5H14V16Q14 14.5 12 14.5Q10 14.5 10 16V20.5H6Z" stroke="none"/>"#),
         // An arrow rising out of a tray.
         "icons/export.svg" => icon!(r#"<path d="M12 3.5V13" fill="none"/><path d="M7.5 8L12 3.5L16.5 8" fill="none"/><path d="M3 13.5H8.5V16.5H15.5V13.5H21V21H3Z" stroke="none"/>"#),
         _ => return None,
@@ -461,6 +481,11 @@ struct Editor {
     career_filters: game::career_search::CareerFilters,
     portrait_filters: PortraitFilters,
     city_filter: &'static str,
+    /// Which cities the settlement map shows by their commandery's county count: one of
+    /// [`CITY_SIZES`]. Any but the first hides counties.
+    size_filter: &'static str,
+    /// Whether the settlement map shows cities, counties or both: one of [`SITE_KINDS`].
+    kind_filter: &'static str,
     results_page: usize,
     workshop_page: usize,
     workspace_scroll: ScrollHandle,
@@ -536,6 +561,8 @@ struct Editor {
     /// doesn't also select it.
     map_dragged: bool,
     warlords: bool,
+    /// Whether the settlement screen shows its right panel; hidden, the map takes the width.
+    site_panel: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
     /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
@@ -823,6 +850,8 @@ impl Editor {
             career_filters: Default::default(),
             portrait_filters: PortraitFilters::default(),
             city_filter: "All",
+            size_filter: CITY_SIZES[0],
+            kind_filter: SITE_KINDS[0],
             results_page: 0,
             workshop_page: 0,
             workspace_scroll: ScrollHandle::new(),
@@ -862,6 +891,7 @@ impl Editor {
             map_drag: None,
             map_dragged: false,
             warlords: true,
+            site_panel: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
             portrait_window: 0..PORTRAIT_WINDOW,
@@ -943,6 +973,12 @@ impl Editor {
             report("Indexing artwork".into());
             let art_id = artwork.register(game.pack.clone());
             let class_text = game.class_descriptions();
+            let settlement_text = game
+                .settlement_labels(std::iter::empty::<&Pack>())
+                .unwrap_or_default();
+            let regions = game::template()
+                .and_then(|template| crate::startpos::region_starts(&template, &game.pack))
+                .unwrap_or_default();
             Ok::<_, anyhow::Error>((
                 path,
                 Library {
@@ -955,6 +991,8 @@ impl Editor {
                     trom_catalog,
                     trom_art,
                     class_text,
+                    settlement_text,
+                    regions,
                 },
                 workshop,
             ))
@@ -1601,6 +1639,8 @@ impl Editor {
             let map = expanded::catalog(&pack)?;
             let characters = Arc::new(game::open_pack(&character_path)?);
             let pins = map_portraits::expanded(&game, &pack, &characters, &map);
+            let settlement_text = game.settlement_labels([pack.as_ref()]).unwrap_or_default();
+            let regions = crate::startpos::region_starts(&pack, &pack).unwrap_or_default();
             let careers = game
                 .expanded_careers(&pack, &characters)
                 .map_err(|error| format!("{error:#}"));
@@ -1618,7 +1658,15 @@ impl Editor {
                 overhaul.as_slice().iter().collect::<Vec<_>>().as_slice(),
             )
             .map_err(|error| format!("{error:#}"));
-            Ok::<_, anyhow::Error>(([pack, characters], mtu, map, pins, careers, catalog))
+            Ok::<_, anyhow::Error>((
+                [pack, characters],
+                mtu,
+                map,
+                pins,
+                careers,
+                catalog,
+                (settlement_text, regions),
+            ))
         });
         cx.spawn(async move |entity, cx| {
             let result = work.await;
@@ -1633,13 +1681,15 @@ impl Editor {
                     }
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
-                        Ok((packs, mtu, map, pins, careers, catalog)) => Ok(ExpandedMap {
+                        Ok((packs, mtu, map, pins, careers, catalog, (settlement_text, regions))) => Ok(ExpandedMap {
                             map,
                             pins,
                             art: packs.map(|pack| editor.artwork.register(pack)),
                             mtu_art: mtu.map(|pack| (editor.artwork.register(pack.clone()), pack)),
                             careers,
                             catalog,
+                            settlement_text,
+                            regions,
                         }),
                         Err(error) => Err(format!("{error:#}")),
                     });
@@ -4850,17 +4900,35 @@ impl Editor {
         cx.notify();
     }
 
+    /// Zooms the map with a mouse wheel, which scrolls by lines, and with a pinch, which
+    /// arrives as a Control-scroll. A trackpad's two-finger scroll, which scrolls by pixels,
+    /// is left to the viewport, which pans; a mouse pans by dragging.
     fn wheel_map(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(24.)).y;
-        if delta != px(0.) && !event.modifiers.shift {
-            let scale = 1.15_f32.powf(f32::from(delta) / 72.);
+        let wheel = matches!(event.delta, gpui::ScrollDelta::Lines(_));
+        if !(wheel || event.modifiers.control || event.modifiers.platform) {
+            return;
+        }
+        cx.stop_propagation();
+        let scale = match event.delta {
+            gpui::ScrollDelta::Pixels(delta) => (1. + f32::from(delta.y) / 100.).clamp(0.8, 1.25),
+            gpui::ScrollDelta::Lines(delta) => 1.15_f32.powf(delta.y),
+        };
+        if scale != 1. {
             self.zoom_map(self.zoom * scale, Some(event.position), cx);
-            cx.stop_propagation();
         }
     }
 
     fn settlement(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx);
+        let mut county_counts = HashMap::<&str, usize>::new();
+        for region in self.campaign_regions() {
+            if region.key.contains("_resource_") {
+                *county_counts.entry(commandery_place(&region.key)).or_default() += 1;
+            }
+        }
+        let counties = |site: &Settlement| {
+            county_counts.get(commandery_place(&site.key)).copied().unwrap_or_default()
+        };
         let sites: Vec<_> = self
             .starting_sites()
             .iter()
@@ -4871,7 +4939,21 @@ impl Editor {
                     "Rebel-held" => site.owner_label() == "Rebel-held",
                     _ => true,
                 };
+                let size = self.size_filter == CITY_SIZES[0]
+                    || !site.county
+                        && match counties(site) {
+                            0 | 1 => self.size_filter == CITY_SIZES[1],
+                            2 => self.size_filter == CITY_SIZES[2],
+                            _ => self.size_filter == CITY_SIZES[3],
+                        };
+                let kind = match self.kind_filter {
+                    k if k == SITE_KINDS[1] => !site.county,
+                    k if k == SITE_KINDS[2] => site.county,
+                    _ => true,
+                };
                 owner
+                    && size
+                    && kind
                     && matches_text(
                         &query,
                         &[
@@ -4912,15 +4994,6 @@ impl Editor {
             .filter(|_| self.config.expanded_compat);
         if let Some(expanded) = expanded {
             for town in &expanded.map.unavailable {
-                let owner = match town.owner.as_str() {
-                    "rebels" => "Unoccupied",
-                    expanded::REBELS => "Rebel-held",
-                    key => expanded
-                        .pins
-                        .iter()
-                        .find(|p| p.key == key)
-                        .map_or("Occupied", |p| p.faction_name.as_str()),
-                };
                 map = map.child(
                     self.map_pin(
                         f32::from(town.x) * width / 892.,
@@ -4936,22 +5009,22 @@ impl Editor {
                             .border_color(rgb(MUTED))
                             .bg(rgb(INK)),
                     )
-                    .child(
-                        self.map_label(4., f32::from(town.x) / 892.)
-                            .hidden()
-                            .group_hover("occupied-site", |s| s.visible())
-                            .child(format!("{} · {} · {}", town.name, owner, town.reason)),
-                    ),
+                    .tooltip({
+                        let (key, name, owner) =
+                            (town.key.clone(), town.name.clone(), town.owner.clone());
+                        let reason = match town.reason {
+                            "Unavailable" => "Not available as a start",
+                            reason => reason,
+                        };
+                        hover_card::MapCard::lazy(cx.weak_entity(), move |editor| {
+                            Some(editor.closed_region_card(&key, &name, Some(&owner), reason))
+                        })
+                    }),
                 );
             }
         }
         if self.warlords {
-            let pins = if self.config.expanded_compat {
-                expanded.map(|m| &m.pins)
-            } else {
-                self.library.as_ref().map(|lib| &lib.map_portraits)
-            };
-            for warlord in pins.into_iter().flatten() {
+            for warlord in self.map_pins().into_iter().flatten() {
                 let (x, y) = warlord.position;
                 let [primary, secondary] = warlord.colours;
                 let face = warlord.image.as_ref();
@@ -4983,23 +5056,109 @@ impl Editor {
                                 None => div().child("♙").into_any_element(),
                             }),
                     )
-                    .child(
-                        self.map_label(8., x)
-                            .top(px(0.))
-                            .hidden()
-                            .group_hover("warlord", |style| style.visible())
-                            .border(self.map_px(1.))
-                            .border_color(rgb(secondary))
-                            .rounded(self.map_px(3.))
-                            .child(warlord.label.clone()),
-                    ),
+                    .tooltip({
+                        let key = warlord.key.clone();
+                        hover_card::MapCard::lazy(cx.weak_entity(), move |editor| {
+                            editor
+                                .map_pins()
+                                .into_iter()
+                                .flatten()
+                                .find(|pin| pin.key == key)
+                                .map(|pin| editor.faction_card(pin))
+                        })
+                    }),
                 );
             }
             if !self.config.expanded_compat {
                 map = map.child(
                     self.map_pin(389. * width / 892., (702.5 - 193.) * height / 702.5, 8.)
+                        .id("han-capital")
                         .rounded_full()
-                        .bg(rgb(CINNABAR)),
+                        .bg(rgb(CINNABAR))
+                        .tooltip(hover_card::MapCard::lazy(cx.weak_entity(), |editor| {
+                            // The Han capital is the region nearest its marker.
+                            let capital = editor
+                                .campaign_regions()
+                                .iter()
+                                .filter(|region| !region.key.contains("_resource_"))
+                                .filter_map(|region| {
+                                    let (x, y) = region.position?;
+                                    let d = (i32::from(x) - 389).pow(2) + (i32::from(y) - 193).pow(2);
+                                    Some((d, region))
+                                })
+                                .min_by_key(|(d, _)| *d)?
+                                .1;
+                            Some(editor.closed_region_card(
+                                &capital.key,
+                                "Han capital",
+                                None,
+                                "Han capital · not available as a start",
+                            ))
+                        })),
+                );
+            }
+        }
+        // The chosen start's commandery: dashed lines from its city out to each county, and
+        // a halo around every member but the start itself, which carries the flag.
+        let network = site.and_then(|chosen| {
+            let place = commandery_place(&chosen.key);
+            let at = |(x, y): (u16, u16)| {
+                (f32::from(x) * width / 892., (702.5 - f32::from(y)) * height / 702.5)
+            };
+            let members: Vec<_> = self
+                .campaign_regions()
+                .iter()
+                .filter(|region| commandery_place(&region.key) == place)
+                .collect();
+            let hub = if chosen.county {
+                members
+                    .iter()
+                    .find(|region| !region.key.contains("_resource_"))
+                    .and_then(|city| city.position)
+                    .map(at)?
+            } else {
+                at((chosen.x, chosen.y))
+            };
+            let counties: Vec<_> = members
+                .iter()
+                .filter(|region| region.key.contains("_resource_"))
+                .filter_map(|region| region.position.map(at))
+                .collect();
+            let halos: Vec<_> = members
+                .iter()
+                .filter(|region| region.key != chosen.key)
+                .filter_map(|region| region.position.map(at))
+                .collect();
+            Some((hub, counties, halos))
+        });
+        if let Some((from, counties, halos)) = network {
+            let (line, dash, gap) = (self.map_px(1.5), self.map_px(4.), self.map_px(3.));
+            let ends = counties;
+            map = map.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let at = |(x, y): (f32, f32)| bounds.origin + point(px(x), px(y));
+                        for &end in &ends {
+                            let mut path = gpui::PathBuilder::stroke(line).dash_array(&[dash, gap]);
+                            path.move_to(at(from));
+                            path.line_to(at(end));
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, rgba(0xece3cfc0));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+            for (x, y) in halos {
+                map = map.child(
+                    self.map_pin(x, y, 17.)
+                        .rounded_full()
+                        .border(self.map_px(2.))
+                        .border_color(rgb(PAPER))
+                        .bg(rgba(0xece3cf40)),
                 );
             }
         }
@@ -5008,10 +5167,10 @@ impl Editor {
             if current {
                 continue;
             }
-            map = map.child(self.site_marker(candidate, width, height, false, cx));
+            map = map.child(self.site_marker(candidate, width, height, false, counties(candidate), cx));
         }
         if let Some(site) = site {
-            map = map.child(self.site_marker(site, width, height, true, cx));
+            map = map.child(self.site_marker(site, width, height, true, counties(site), cx));
         }
         // The map and results share the space below the title row, which also
         // holds the map's filters and zoom to save height.
@@ -5029,21 +5188,89 @@ impl Editor {
                             .items_center()
                             .flex_wrap()
                             .justify_end()
-                            .child(
-                        row_ui().gap_2().items_center().children(
-                            ["All", "Unoccupied", "Han Empire"]
-                                .into_iter()
-                                .chain(self.config.expanded_compat.then_some("Rebel-held"))
-                                .map(|filter| {
-                                    control(format!("city-{filter}"), filter == self.city_filter)
-                                        .child(filter)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.city_filter = filter;
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                    )
+                            .child({
+                        let selected = self.city_filter;
+                        let owners: Vec<_> = ["All", "Unoccupied", "Han Empire"]
+                            .into_iter()
+                            .chain(self.config.expanded_compat.then_some("Rebel-held"))
+                            .collect();
+                        let editor = cx.weak_entity();
+                        action_button("city-owner", cx)
+                            .small()
+                            .label(if selected == "All" { "Any holder" } else { selected })
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for &owner in &owners {
+                                    let editor = editor.clone();
+                                    menu = menu.item(
+                                        gpui_component::menu::PopupMenuItem::new(
+                                            if owner == "All" { "Any holder" } else { owner },
+                                        )
+                                        .checked(owner == selected)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = editor.update(cx, |this, cx| {
+                                                this.city_filter = owner;
+                                                cx.notify();
+                                            });
+                                        }),
+                                    );
+                                }
+                                menu
+                            })
+                    })
+                    .child({
+                        let selected = self.kind_filter;
+                        let editor = cx.weak_entity();
+                        action_button("site-kind", cx)
+                            .small()
+                            .label(selected)
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for kind in SITE_KINDS {
+                                    let editor = editor.clone();
+                                    menu = menu.item(
+                                        gpui_component::menu::PopupMenuItem::new(kind)
+                                            .checked(kind == selected)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = editor.update(cx, |this, cx| {
+                                                    this.kind_filter = kind;
+                                                    // Sizes are cities' alone.
+                                                    if kind == SITE_KINDS[2] {
+                                                        this.size_filter = CITY_SIZES[0];
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            })
+                    })
+                    .child({
+                        let selected = self.size_filter;
+                        let editor = cx.weak_entity();
+                        action_button("city-size", cx)
+                            .small()
+                            .disabled(self.kind_filter == SITE_KINDS[2])
+                            .label(selected)
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for size in CITY_SIZES {
+                                    let editor = editor.clone();
+                                    menu = menu.item(
+                                        gpui_component::menu::PopupMenuItem::new(size)
+                                            .checked(size == selected)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = editor.update(cx, |this, cx| {
+                                                    this.size_filter = size;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            })
+                    })
                     .child(
                         row_ui()
                             .gap_2()
@@ -5185,39 +5412,85 @@ impl Editor {
                                                 .axis(ScrollbarAxis::Both)
                                                 .scrollbar_show(ScrollbarShow::Scrolling),
                                         ),
-                                    )),
+                                    ))
+                                    // A tab on the map's right edge, beside the panel: › tucks the
+                                    // panel away and ‹ brings it back.
+                                    .child(
+                                        div()
+                                            .id("site-panel-tab")
+                                            .occlude()
+                                            .absolute()
+                                            .right(px(0.))
+                                            .top(px(8.))
+                                            .w(ui_length(18.))
+                                            .h(ui_length(36.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_l(px(6.))
+                                            .border_1()
+                                            .border_r_0()
+                                            .border_color(rgb(LINE))
+                                            .bg(rgb(CARD))
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(rgb(LIFT)).text_color(rgb(PAPER)))
+                                            .text_color(rgb(MUTED))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child(if self.site_panel { "›" } else { "‹" })
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                // Keep the press from starting a map drag.
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.site_panel = !this.site_panel;
+                                                cx.notify();
+                                            }))
+                                            .tooltip(|window, cx| {
+                                                gpui_component::tooltip::Tooltip::new("Show or hide the settlement panel")
+                                                    .build(window, cx)
+                                            }),
+                                    )
+                                    // The legend and gestures, out of the map's way until asked for.
+                                    .child({
+                                        let expanded = self.config.expanded_compat;
+                                        let start = colour(&self.config.primary_colour, 0x783d30);
+                                        div()
+                                            .id("map-help")
+                                            .absolute()
+                                            .left(px(8.))
+                                            .bottom(px(8.))
+                                            .size(ui_length(24.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgb(LINE))
+                                            .bg(rgb(CARD))
+                                            .hover(|style| style.border_color(rgb(HOVER_LINE)))
+                                            .text_color(rgb(MUTED))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child("?")
+                                            .tooltip(move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::element(move |_, _| {
+                                                    col()
+                                                        .gap_1()
+                                                        .child(caption("MAP LEGEND"))
+                                                        .child(map_legend(expanded, start))
+                                                        .child(hover_card::divider().my_1())
+                                                        .child(body("Pinch or turn the mouse wheel to zoom"))
+                                                        .child(body("Scroll with two fingers or drag to pan"))
+                                                        .child(body("Click a settlement to start there"))
+                                                        .child(body("Hover any marker for its details"))
+                                                })
+                                                .build(window, cx)
+                                            })
+                                    }),
                             )
-                            .child(
-                                row_ui()
-                                    .gap_3()
-                                    .flex_wrap()
-                                    .child(legend(JADE, "Unoccupied"))
-                                    .child(legend(GOLD, "Han Empire"))
-                                    .when(self.config.expanded_compat, |row| {
-                                        row.child(legend(CINNABAR, "Rebel-held")).child(
-                                            row_ui()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .size(px(7.))
-                                                        .border_1()
-                                                        .border_color(rgb(MUTED))
-                                                        .bg(rgb(INK)),
-                                                )
-                                                .child(caption("Unavailable")),
-                                        )
-                                    })
-                                    .when(!self.config.expanded_compat, |row| {
-                                        row.child(legend(CINNABAR, "Guangxin · Han capital"))
-                                    })
-                                    .child(legend(PAPER, "Selected"))
-                                    .child(body("Scroll to zoom · Drag to pan")),
-                            ),
                     )
-                    .child(
+                    .when(self.site_panel, |row| row.child(
                         col()
-                            .w(relative(0.24)).min_w(ui_length(150.)).max_w(ui_length(242.)).min_h_0()
+                            .w(relative(0.19)).min_w(ui_length(140.)).max_w(ui_length(200.)).min_h_0()
                             .flex_shrink_0()
                             .gap_2()
                             .child(self.search_box())
@@ -5225,16 +5498,13 @@ impl Editor {
                                 panel()
                                     .gap_2()
                                     .child(caption("SELECTED SETTLEMENT"))
-                                    .child(self.heading(
+                                    .child(self.heading_in(
                                         site.map_or("Choose a start", |site| &site.name).to_owned(),
                                         SECTION_TITLE_SIZE,
+                                        if site.is_some() { GOLD } else { PAPER },
                                     ))
                                     .when_some(site, |panel, site| {
-                                        panel.child(body(format!(
-                                            "{} · {}",
-                                            site.owner_label(),
-                                            if site.county { "County" } else { "City" }
-                                        )))
+                                        panel.child(self.settlement_card(site, true).details(false))
                                     }),
                             )
                             .child(caption(format!("{} available", sites.len())))
@@ -5273,15 +5543,244 @@ impl Editor {
                                         )
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.config.start_region = key.clone();
-                                                this.edited(cx);
+                                                this.choose_site(&key, true, cx);
                                             }),
                                         )
                                     })),
                             ),
-                    ),
+                    )),
             )
             .into_any_element()
+    }
+
+    /// The current campaign's expanded map, when 190 Expanded is the campaign.
+    fn active_expanded(&self) -> Option<&ExpandedMap> {
+        self.expanded_map
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .filter(|_| self.config.expanded_compat)
+    }
+
+    /// Commandery, region or building text for the settlement cards: 190 Expanded's own
+    /// when it is the campaign, then the base game's.
+    fn settlement_text(&self, key: &str) -> Option<&str> {
+        let expanded = self.active_expanded().map(|expanded| &expanded.settlement_text);
+        let base = self.library.as_ref().map(|library| &library.settlement_text);
+        [expanded, base]
+            .into_iter()
+            .flatten()
+            .find_map(|text| text.get(key))
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// The other factions' pins on the current campaign's map.
+    fn map_pins(&self) -> Option<&Vec<map_portraits::WarlordPin>> {
+        if self.config.expanded_compat {
+            self.active_expanded().map(|expanded| &expanded.pins)
+        } else {
+            self.library.as_ref().map(|library| &library.map_portraits)
+        }
+    }
+
+    /// Every region of the current campaign as its start sets it up.
+    fn campaign_regions(&self) -> &[crate::startpos::RegionStart] {
+        match self.active_expanded() {
+            Some(expanded) => &expanded.regions,
+            None => self.library.as_ref().map_or(&[], |library| &library.regions),
+        }
+    }
+
+    fn settlement_card(&self, site: &Settlement, current: bool) -> hover_card::MapCard {
+        // An abandoned settlement is rebuilt to its first level for the new faction.
+        let rebuilt = site.buildings.as_ref().map(|(_, new, _)| new.as_str());
+        self.region_card(
+            &site.key,
+            &site.name,
+            rebuilt,
+            site.owner_label().to_owned(),
+            if current {
+                ("Your starting settlement".into(), true)
+            } else {
+                ("Click to start here".into(), false)
+            },
+        )
+    }
+
+    /// The faction holding a region at the start, by its in-game name.
+    fn holder_name(&self, owner: Option<&str>) -> String {
+        match owner {
+            None | Some("rebels") => "Unoccupied".into(),
+            Some(expanded::REBELS) => "Rebel-held".into(),
+            Some(key) => self
+                .settlement_text(&format!("factions_screen_name_{key}"))
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.map_pins()
+                        .into_iter()
+                        .flatten()
+                        .find(|pin| pin.key == key)
+                        .map(|pin| pin.faction_name.clone())
+                })
+                .unwrap_or_else(|| "Occupied".into()),
+        }
+    }
+
+    /// A card for a settlement that cannot be chosen, giving `reason`. `owner` overrides the
+    /// start file's holder.
+    fn closed_region_card(
+        &self,
+        key: &str,
+        name: &str,
+        owner: Option<&str>,
+        reason: &str,
+    ) -> hover_card::MapCard {
+        let owner = owner.or_else(|| {
+            self.campaign_regions()
+                .iter()
+                .find(|region| region.key == key)
+                .and_then(|region| region.owner.as_deref())
+        });
+        let name = self
+            .settlement_text(&format!("regions_onscreen_{key}"))
+            .unwrap_or(name)
+            .to_owned();
+        self.region_card(key, &name, None, self.holder_name(owner), (reason.to_owned(), false))
+    }
+
+    /// A settlement's card: its commandery, kind, level, its commandery's size and members,
+    /// who holds it, and a closing line. `rebuilt` overrides the start file's building.
+    fn region_card(
+        &self,
+        key: &str,
+        name: &str,
+        rebuilt: Option<&str>,
+        holder: String,
+        footer: (String, bool),
+    ) -> hover_card::MapCard {
+        let place = commandery_place(key);
+        let county = key.contains("_resource_");
+        let commandery = province_keys(key)
+            .iter()
+            .find_map(|key| self.settlement_text(&format!("provinces_onscreen_{key}")));
+        let regions = self.campaign_regions();
+        let building = rebuilt.or_else(|| {
+            regions
+                .iter()
+                .find(|region| region.key == key)
+                .and_then(|region| region.building.as_deref())
+        });
+        let members: Vec<_> = regions
+            .iter()
+            .filter(|region| commandery_place(&region.key) == place)
+            .collect();
+        let counties = members.iter().filter(|region| region.key.contains("_resource_")).count();
+        let neighbours: Vec<_> = members
+            .iter()
+            .filter(|region| region.key != key)
+            .map(|region| {
+                self.settlement_text(&format!("regions_onscreen_{}", region.key))
+                    .map_or_else(|| region.key.clone(), str::to_owned)
+            })
+            .collect();
+        let mut lines = Vec::new();
+        if let Some(name) = commandery {
+            lines.push(("Commandery", name.to_owned()));
+        }
+        lines.push((
+            "Type",
+            if county { "County" } else { "City · commandery seat" }.to_owned(),
+        ));
+        if let Some(building) = building {
+            let name = self.settlement_text(&format!("building_culture_variants_name_{building}"));
+            let level = building_level(building);
+            lines.push((
+                "Settlement",
+                match (level, name) {
+                    (Some(level), Some(name)) => format!("Level {level} · {name}"),
+                    (Some(level), None) => format!("Level {level}"),
+                    (None, Some(name)) => name.to_owned(),
+                    (None, None) => building.to_owned(),
+                },
+            ));
+        }
+        if !members.is_empty() {
+            lines.push((
+                "Commandery size",
+                format!(
+                    "{}{counties} {}",
+                    if members.len() > counties { "1 city, " } else { "" },
+                    if counties == 1 { "county" } else { "counties" }
+                ),
+            ));
+        }
+        lines.push(("Held by", holder));
+        hover_card::MapCard {
+            title: name.to_owned(),
+            lines,
+            note: (!neighbours.is_empty()).then(|| {
+                format!(
+                    "Also in {}: {}",
+                    commandery.unwrap_or("this commandery"),
+                    neighbours.join(", ")
+                )
+            }),
+            footer: Some(footer),
+        }
+    }
+
+    /// A commandery's name, or its place in the region key when the game has none.
+    fn commandery_name(&self, region: &str) -> String {
+        province_keys(region)
+            .iter()
+            .find_map(|key| self.settlement_text(&format!("provinces_onscreen_{key}")))
+            .map_or_else(|| crate::portraits::words(commandery_place(region)), str::to_owned)
+    }
+
+    fn faction_card(&self, pin: &map_portraits::WarlordPin) -> hover_card::MapCard {
+        let held: Vec<_> = self
+            .campaign_regions()
+            .iter()
+            .filter(|region| region.owner.as_deref() == Some(pin.key.as_str()))
+            .collect();
+        let counties = held.iter().filter(|region| region.key.contains("_resource_")).count();
+        let cities = held.len() - counties;
+        let mut commanderies: Vec<_> = held
+            .iter()
+            .map(|region| self.commandery_name(&region.key))
+            .collect();
+        commanderies.sort();
+        commanderies.dedup();
+        let title = self
+            .settlement_text(&format!("factions_screen_name_{}", pin.key))
+            .map_or_else(|| pin.faction_name.clone(), str::to_owned);
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut lines = Vec::new();
+        if pin.label != title {
+            lines.push(("Leader", pin.label.clone()));
+        }
+        if let Some(family) = pin.family {
+            lines.push(("Faction type", family.to_owned()));
+        }
+        if let Some(focus) = &pin.focus {
+            lines.push(("Focus", focus.clone()));
+        }
+        if !held.is_empty() {
+            lines.push((
+                "Territory",
+                format!("{}, {}", plural(cities, "city", "cities"), plural(counties, "county", "counties")),
+            ));
+        }
+        let lands = (!commanderies.is_empty()).then(|| format!("Holds {}", commanderies.join(", ")));
+        hover_card::MapCard {
+            title,
+            lines,
+            note: match (&pin.description, lands) {
+                (Some(text), Some(lands)) => Some(format!("{text}\n\n{lands}")),
+                (text, lands) => text.clone().or(lands),
+            },
+            footer: None,
+        }
     }
 
     fn map_px(&self, at_fit: f32) -> Pixels {
@@ -5318,46 +5817,153 @@ impl Editor {
         width: f32,
         height: f32,
         current: bool,
+        counties: usize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = site.key.clone();
-        let colour = if current { PAPER } else { site_colour(site) };
+        let expanded = self.config.expanded_compat;
+        // The chosen start carries the faction's flag, pinned like the other factions' seats.
+        // A city that can be chosen shows a city gate rather than a county's dot.
+        let city = !current && !site.county;
+        // A city whose commandery has two or three counties is a big one: it wears a ring.
+        let ring = match counties {
+            _ if !city => None,
+            2 => Some(LARGE_CITY),
+            n if n >= 3 => Some(GREAT_CITY),
+            _ => None,
+        };
+        let diameter = match (current, expanded) {
+            (false, _) if ring.is_some() => 21.,
+            (false, _) if city => 15.,
+            (false, _) => 11.,
+            (true, true) => 20.,
+            (true, false) => 24.,
+        };
+        let primary = colour(&self.config.primary_colour, 0x783d30);
+        let secondary = colour(&self.config.secondary_colour, GOLD);
         self.map_pin(
             f32::from(site.x) * width / 892.,
             (702.5 - f32::from(site.y)) * height / 702.5,
-            if current { 15. } else { 9. },
+            diameter,
         )
         .id(SharedString::from(format!("marker-{key}")))
         .group("site-marker")
         .cursor_pointer()
-        .child(
+        .child(if current {
             div()
                 .size_full()
                 .rounded_full()
+                .overflow_hidden()
                 .border(self.map_px(1.))
-                .border_color(rgb(INK))
-                .bg(rgb(colour)),
-        )
-        .child(
-            self.map_label(4., f32::from(site.x) / 892.)
-                .ml(self.map_px(2.))
-                .top(self.map_px(-3.))
-                .rounded(self.map_px(2.))
-                .when(!current, |element| {
-                    element
-                        .hidden()
-                        .group_hover("site-marker", |style| style.visible())
-                })
-                .child(site.name.clone()),
-        )
+                .border_color(rgb(secondary))
+                .bg(rgb(INK))
+                .child(icon_banner(primary, secondary, &initials(&self.config.sect_name)).size_full())
+        } else if city {
+            let tone = site_colour(site);
+            let tile = div()
+                .size(relative(if ring.is_some() { 0.66 } else { 1. }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(self.map_px(3.))
+                .border(self.map_px(1.))
+                .border_color(rgb(tone))
+                .bg(rgb(INK))
+                .shadow_sm()
+                .group_hover("site-marker", |style| style.bg(rgb(tone)).border_color(rgb(PAPER)))
+                .child(
+                    svg()
+                        .path("icons/settlement.svg")
+                        .size(relative(0.72))
+                        .text_color(rgb(tone))
+                        .group_hover("site-marker", |style| style.text_color(rgb(INK))),
+                );
+            match ring {
+                Some(ring) => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border(self.map_px(if ring == GREAT_CITY { 2.5 } else { 2. }))
+                    .border_color(rgb(ring))
+                    .bg(rgb(INK))
+                    .shadow_sm()
+                    .child(tile),
+                None => tile,
+            }
+        } else {
+            // A county's hut sits on a faint round shadow, with no tile or border, so it stays
+            // quieter than a city's gate.
+            let tone = site_colour(site);
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgba(0x0d141aa0))
+                .group_hover("site-marker", |style| style.bg(rgb(tone)))
+                .child(
+                    svg()
+                        .path("icons/county.svg")
+                        .size(relative(0.78))
+                        .text_color(rgb(tone))
+                        .group_hover("site-marker", |style| style.text_color(rgb(INK))),
+                )
+        })
+        // The chosen start keeps its name on the map; every marker's card has the rest.
+        .when(current, |marker| {
+            marker.child(
+                self.map_label(4., f32::from(site.x) / 892.)
+                    .ml(self.map_px(2.))
+                    .top(self.map_px(-3.))
+                    .rounded(self.map_px(2.))
+                    .child(site.name.clone()),
+            )
+        })
+        .tooltip({
+            let key = site.key.clone();
+            hover_card::MapCard::lazy(cx.weak_entity(), move |editor| {
+                let current = editor.config.start_region == key;
+                editor
+                    .starting_sites()
+                    .iter()
+                    .find(|site| site.key == key)
+                    .map(|site| editor.settlement_card(site, current))
+            })
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             // Releasing a drag over a settlement isn't a click on it.
             if this.map_dragged {
                 return;
             }
-            this.config.start_region = key.clone();
-            this.edited(cx);
+            // The marker is already in view where it was clicked.
+            this.choose_site(&key, false, cx);
         }))
+    }
+
+    /// Makes a settlement the start and, with `centre`, centres the map on it as far as the
+    /// map's edges allow.
+    fn choose_site(&mut self, key: &str, centre: bool, cx: &mut Context<Self>) {
+        self.config.start_region = key.to_owned();
+        if let Some(site) = self.starting_site().filter(|_| centre) {
+            let view = self.map_view_size;
+            let (extent, margin) = map_layout(view, self.zoom);
+            let at = margin
+                + point(
+                    extent.width * (f32::from(site.x) / 892.),
+                    extent.height * ((702.5 - f32::from(site.y)) / 702.5),
+                );
+            let centred = |at: Pixels, view: Pixels, extent: Pixels| {
+                (view / 2. - at).clamp(-(extent - view).max(px(0.)), px(0.))
+            };
+            self.map_scroll.set_offset(point(
+                centred(at.x, view.width, extent.width),
+                centred(at.y, view.height, extent.height),
+            ));
+        }
+        self.edited(cx);
     }
 
     fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -6236,6 +6842,60 @@ fn switch(on: bool) -> Div {
         .child(dot(if on { PAPER } else { MUTED }, 13.))
 }
 
+/// The settlement map's legend, one entry to a line: who holds what, the player's start
+/// in its `start` colour, and the city and county markers. `expanded` swaps the base
+/// game's Han capital for 190 Expanded's rebels and unavailable towns.
+fn map_legend(expanded: bool, start: u32) -> Div {
+    let icon = |path: &'static str, size: f32, label: &'static str| {
+        row_ui()
+            .items_center()
+            .gap_2()
+            .child(svg().path(path).size(px(size)).text_color(rgb(MUTED)))
+            .child(caption(label))
+    };
+    col()
+        .gap_1()
+        .child(legend(JADE, "Unoccupied"))
+        .child(legend(GOLD, "Han Empire"))
+        .when(expanded, |list| {
+            list.child(legend(CINNABAR, "Rebel-held")).child(
+                row_ui()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .border_1()
+                            .border_color(rgb(MUTED))
+                            .bg(rgb(INK)),
+                    )
+                    .child(caption("Unavailable")),
+            )
+        })
+        .when(!expanded, |list| list.child(legend(CINNABAR, "Guangxin · Han capital")))
+        .child(legend(start, "Your start"))
+        .child(icon("icons/settlement.svg", 11., "City"))
+        .child(icon("icons/county.svg", 9., "County"))
+        .child(ring_legend(LARGE_CITY, "City · 2 counties"))
+        .child(ring_legend(GREAT_CITY, "City · 3+ counties"))
+}
+
+/// A legend entry for a big city's ring.
+fn ring_legend(tone: u32, label: &'static str) -> Div {
+    row_ui()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .size(px(9.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_2()
+                .border_color(rgb(tone)),
+        )
+        .child(caption(label))
+}
+
 fn dot(tone: u32, size: f32) -> Div {
     div()
         .size(px(size))
@@ -6243,6 +6903,54 @@ fn dot(tone: u32, size: f32) -> Div {
         .rounded_full()
         .bg(rgb(tone))
 }
+/// The place a region key names, which its commandery shares: `xihe` for
+/// `3k_main_xihe_capital`, `3k_main_xihe_resource_1` and DLC regions such as
+/// `3k_dlc06_xihe_resource_2`, and `lelang` for 190 Expanded's `ironic_region_lelang_capital`.
+fn commandery_place(key: &str) -> &str {
+    let stem = key
+        .rsplit_once("_capital")
+        .or_else(|| key.rsplit_once("_resource_"))
+        .map_or(key, |(stem, _)| stem);
+    stem.splitn(3, '_').nth(2).unwrap_or(stem)
+}
+
+/// Province keys a region's commandery may have, most specific first: `3k_main_xihe_capital`
+/// is in `3k_main_province_xihe`; a DLC region can belong to the main game's province, and
+/// 190 Expanded names its provinces `ironic_province_`.
+fn province_keys(region: &str) -> Vec<String> {
+    let place = commandery_place(region);
+    let mut keys = Vec::new();
+    if let Some((source, rest)) = region.split_once('_')
+        && let Some((game, _)) = rest.split_once('_')
+    {
+        if game == "region" {
+            keys.push(format!("{source}_province_{place}"));
+        } else {
+            keys.push(format!("{source}_{game}_province_{place}"));
+        }
+    }
+    keys.push(format!("3k_main_province_{place}"));
+    keys
+}
+
+/// A settlement building's level: 3 for `3k_city_3`.
+fn building_level(building: &str) -> Option<u32> {
+    building.rsplit_once('_')?.1.parse().ok()
+}
+
+/// A faction name shortened to fit a map pin's flag: the first letter of each word, up
+/// to three, space-separated so `icon_banner` stacks them down the cloth one to a line
+/// ("Jade Crane Society" → "J C S").
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .take(3)
+        .map(String::from)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn legend(tone: u32, label: &'static str) -> Div {
     row_ui()
         .items_center()
@@ -6432,6 +7140,27 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn settlements_find_their_commandery_and_flag_initials() {
+        use super::{building_level, commandery_place, initials, province_keys};
+        assert_eq!(commandery_place("3k_main_xihe_capital"), "xihe");
+        assert_eq!(commandery_place("3k_main_xihe_resource_1"), "xihe");
+        assert_eq!(commandery_place("3k_dlc06_hedong_resource_2"), "hedong");
+        assert_eq!(commandery_place("3k_main_yizhou_island_capital"), "yizhou_island");
+        assert_eq!(commandery_place("ironic_region_lelang_capital"), "lelang");
+        assert_eq!(province_keys("3k_main_xihe_capital")[0], "3k_main_province_xihe");
+        assert!(
+            province_keys("3k_dlc06_hedong_resource_2")
+                .contains(&"3k_main_province_hedong".to_owned())
+        );
+        assert_eq!(province_keys("ironic_region_lelang_capital")[0], "ironic_province_lelang");
+        assert_eq!(building_level("3k_city_10"), Some(10));
+        assert_eq!(building_level("3k_resource_wood_fish_1"), Some(1));
+        assert_eq!(initials("Jade Crane  society"), "J C S");
+        assert_eq!(initials("White Lotus Sect Order"), "W L S");
+        assert_eq!(initials(" "), "");
+    }
 
     fn png(image: &RgbaImage) -> Vec<u8> {
         let mut out = std::io::Cursor::new(Vec::new());

@@ -186,6 +186,32 @@ impl PlatformInput {
                         })
                     })
                 }
+                // TW3K Faction Creator: a trackpad pinch arrives as a Control-scroll of its
+                // magnification × 100 pixels, as browsers and Windows touchpads deliver it.
+                NSEventType::NSEventTypeMagnify => window_height.map(|window_height| {
+                    let phase = match native_event.phase() {
+                        NSEventPhase::NSEventPhaseMayBegin | NSEventPhase::NSEventPhaseBegan => {
+                            TouchPhase::Started
+                        }
+                        NSEventPhase::NSEventPhaseEnded => TouchPhase::Ended,
+                        _ => TouchPhase::Moved,
+                    };
+                    Self::ScrollWheel(ScrollWheelEvent {
+                        position: point(
+                            px(native_event.locationInWindow().x as f32),
+                            window_height - px(native_event.locationInWindow().y as f32),
+                        ),
+                        delta: ScrollDelta::Pixels(point(
+                            px(0.),
+                            px(native_event.magnification() as f32 * 100.),
+                        )),
+                        touch_phase: phase,
+                        modifiers: Modifiers {
+                            control: true,
+                            ..read_modifiers(native_event)
+                        },
+                    })
+                }),
                 // Some mice (like Logitech MX Master) send navigation buttons as swipe events
                 NSEventType::NSEventTypeSwipe => {
                     let navigation_direction = match native_event.phase() {

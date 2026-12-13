@@ -171,6 +171,12 @@ unsafe fn build_classes() {
                     sel!(otherMouseDragged:),
                     handle_view_event as extern "C" fn(&Object, Sel, id),
                 );
+                // TW3K Faction Creator: also receive trackpad pinches, which the event
+                // translation turns into Control-scrolls.
+                decl.add_method(
+                    sel!(magnifyWithEvent:),
+                    handle_view_event as extern "C" fn(&Object, Sel, id),
+                );
                 decl.add_method(
                     sel!(scrollWheel:),
                     handle_view_event as extern "C" fn(&Object, Sel, id),

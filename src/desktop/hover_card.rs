@@ -508,3 +508,105 @@ impl Render for Note {
             .child(description(&self.text).text_color(rgb(PAPER)))
     }
 }
+
+/// A settlement or faction on the start map: its details, a wrapped note under them, and
+/// an optional closing line, gold when it marks the player's own choice.
+#[derive(Clone)]
+pub(super) struct MapCard {
+    pub title: String,
+    pub lines: Vec<(&'static str, String)>,
+    pub note: Option<String>,
+    pub footer: Option<(String, bool)>,
+}
+
+impl MapCard {
+    /// A tooltip builder that makes the card from the editor only when the tooltip opens,
+    /// so the map's many markers don't each build one on every redraw.
+    pub(super) fn lazy(
+        editor: WeakEntity<Editor>,
+        card: impl Fn(&Editor) -> Option<Self> + 'static,
+    ) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+        move |_, cx| {
+            let card = editor.upgrade().and_then(|editor| card(editor.read(cx)));
+            match card {
+                Some(card) => cx.new(|_| card).into(),
+                None => cx.new(|_| Empty).into(),
+            }
+        }
+    }
+}
+
+/// A tooltip with nothing to show, for a marker whose details have gone.
+struct Empty;
+
+impl Render for Empty {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl MapCard {
+    /// The card below its title: the detail lines, the note and the closing line. The right
+    /// panel shows these under the chosen settlement's name; `footer` leaves the closing
+    /// line out where the panel already says it.
+    pub(super) fn details(&self, footer: bool) -> Div {
+        col()
+            .w_full()
+            .gap_1()
+            .children(self.lines.iter().map(|(label, value)| {
+                row_ui()
+                    .w_full()
+                    .justify_between()
+                    .items_start()
+                    .gap_3()
+                    .child(caption(*label).flex_shrink_0())
+                    // A long value wraps onto more lines rather than running past the edge.
+                    .child(
+                        body(value.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(PAPER))
+                            .text_right(),
+                    )
+            }))
+            .when_some(self.note.as_ref(), |card, text| {
+                card.child(
+                    col()
+                        .mt_1()
+                        .pt_2()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .children(
+                            text.split("\n\n")
+                                .map(|part| description(part).text_color(rgb(super::MUTED))),
+                        ),
+                )
+            })
+            .when_some(self.footer.clone().filter(|_| footer), |card, (text, own)| {
+                card.child(
+                    caption(text)
+                        .mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .text_color(rgb(if own { GOLD } else { super::MUTED })),
+                )
+            })
+    }
+}
+
+impl Render for MapCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        frame()
+            .w(ui_length(280.))
+            .gap_1()
+            .child(
+                body(self.title.clone())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    // Names stand out in gold, like the player's own start.
+                    .text_color(rgb(GOLD)),
+            )
+            .child(self.details(true))
+    }
+}
