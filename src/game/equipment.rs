@@ -49,6 +49,9 @@ pub struct Equipment {
     pub permission: Option<String>,
     classes: String,
     pub unavailable: Option<&'static str>,
+    /// The animation table a weapon gives its wielder in each mode, indexed by
+    /// `Mode::index`; empty when it keeps the character's own.
+    animations: [String; 2],
 }
 
 /// A weapon's contact effect, such as the Blue Blade's Damaged Armour.
@@ -121,6 +124,12 @@ impl EquipmentModes {
 }
 
 impl Equipment {
+    /// The animation table this weapon gives its wielder in `mode`, such as
+    /// "cavalry_2h175_hero", if it sets one.
+    pub(crate) fn animation(&self, mode: crate::startpos::Mode) -> Option<&str> {
+        Some(self.animations[mode.index()].as_str()).filter(|table| !table.is_empty())
+    }
+
     pub fn armour_model_note(&self, mode: Option<EquipmentMode>) -> Option<String> {
         self.armour_appearance.note(&self.modes, mode)
     }
@@ -512,6 +521,11 @@ impl CampaignCeos<'_> {
                     words(name.strip_prefix(&format!("{slot}_")).unwrap_or(name))
                 });
             let description = loc.get(presentation(3)).cloned().unwrap_or_default();
+            let animations = crate::startpos::Mode::ALL.map(|mode| {
+                variant(mode.key())
+                    .map(|row| field(row, "man_animation").to_owned())
+                    .unwrap_or_default()
+            });
             items.insert(
                 key.to_owned(),
                 Equipment {
@@ -558,6 +572,7 @@ impl CampaignCeos<'_> {
                     permission,
                     classes: classes.into(),
                     unavailable,
+                    animations,
                 },
             );
         }

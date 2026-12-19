@@ -209,9 +209,43 @@ pub fn unit_size() -> Option<u8> {
     })
 }
 
-/// The mod packs the game's launcher has turned on, highest priority first, as the
-/// launcher's mod list orders them. Empty when no launcher mod list is found.
+/// The mod packs the game runs with, highest priority first: the list the game was last
+/// launched with, from the official launcher or from TK Mod Manager, whichever was saved
+/// most recently. Faction packs this app exports are left out, as the app reads the
+/// campaign without them. Empty when no mod list is found.
 pub fn active_mods() -> Vec<PathBuf> {
+    let mut lists: Vec<_> = [launcher_mods(), mod_manager_mods()]
+        .into_iter()
+        .flatten()
+        .collect();
+    lists.sort_by_key(|(saved, _)| *saved);
+    let Some((_, mods)) = lists.pop() else {
+        return Vec::new();
+    };
+    mods.into_iter()
+        .filter(|path| !is_own_export(path))
+        .collect()
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Whether `path` is a faction pack this app exported, such as
+/// `!!!tw3k_fc_jade_crane_society_190e.pack`.
+fn is_own_export(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    name.is_some_and(|name| {
+        let name = name.trim_start_matches('!');
+        name.starts_with("tw3k_fc_")
+            && ["_190e.pack", "_trom.pack", "_vanilla.pack"]
+                .iter()
+                .any(|end| name.ends_with(end))
+    })
+}
+
+/// The mods the official launcher has turned on, with when its list was saved.
+fn launcher_mods() -> Option<(Option<std::time::SystemTime>, Vec<PathBuf>)> {
     let mut lists: Vec<PathBuf> = Vec::new();
     for folder in creative_assembly_folders() {
         let launcher = folder.join("Launcher");
@@ -222,15 +256,11 @@ pub fn active_mods() -> Vec<PathBuf> {
     }
     // The most recently saved list is the one the launcher uses now.
     lists.sort_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok());
-    let Some(list) = lists.last() else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_to_string(list)
+    let list = lists.last()?;
+    let entries = fs::read_to_string(list)
         .map_err(anyhow::Error::from)
         .and_then(|text| Ok(serde_json::from_str::<Vec<serde_json::Value>>(&text)?))
-    else {
-        return Vec::new();
-    };
+        .ok()?;
     let mut mods: Vec<(i64, PathBuf)> = entries
         .iter()
         .filter(|entry| entry["game"].as_str() == Some("threekingdoms"))
@@ -242,7 +272,53 @@ pub fn active_mods() -> Vec<PathBuf> {
         })
         .collect();
     mods.sort_by_key(|(order, _)| *order);
-    mods.into_iter().map(|(_, path)| path).collect()
+    Some((
+        modified(list),
+        mods.into_iter().map(|(_, path)| path).collect(),
+    ))
+}
+
+/// TK Mod Manager's mod list: it writes `tkmm_mods.txt` beside the game and launches the
+/// game with it, as `add_working_directory "<folder>";` lines naming where packs live and
+/// `mod "<pack>";` lines, highest priority first. Packs are looked up in those folders,
+/// then in the game's `data` folder. Returns the newest list, with when it was saved.
+fn mod_manager_mods() -> Option<(Option<std::time::SystemTime>, Vec<PathBuf>)> {
+    let mut lists: Vec<PathBuf> = steam_roots()
+        .into_iter()
+        .map(|root| {
+            root.join("steamapps")
+                .join("common")
+                .join("Total War THREE KINGDOMS")
+                .join("tkmm_mods.txt")
+        })
+        .filter(|path| path.is_file())
+        .collect();
+    lists.sort_by_key(|path| modified(path));
+    let list = lists.pop()?;
+    let text = fs::read_to_string(&list).ok()?;
+    let data = list.parent()?.join("data");
+    let quoted = |line: &str, command: &str| {
+        let rest = line.trim().strip_prefix(command)?.trim();
+        let rest = rest.trim_end_matches(';').trim();
+        Some(rest.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+    };
+    let folders: Vec<String> = text
+        .lines()
+        .filter_map(|line| quoted(line, "add_working_directory"))
+        .map(|folder| folder.replace('\\', "/").trim_end_matches('/').to_owned())
+        .collect();
+    let mods = text
+        .lines()
+        .filter_map(|line| quoted(line, "mod"))
+        .filter_map(|name| {
+            folders
+                .iter()
+                .map(|folder| resolve_pack_path(Path::new(&format!("{folder}/{name}"))))
+                .chain(std::iter::once(data.join(&name)))
+                .find(|path| path.is_file())
+        })
+        .collect();
+    Some((modified(&list), mods))
 }
 
 pub fn workshop_packs() -> Vec<PathBuf> {
@@ -664,6 +740,19 @@ pub fn set(row: &mut Row, key: &str, value: impl Into<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_faction_packs_are_not_read_as_mods() {
+        for (name, own) in [
+            ("!!!tw3k_fc_way_of_the_heaven_190e.pack", true),
+            ("!tw3k_fc_jade_crane_society_trom.pack", true),
+            ("tw3k_fc_white_lotus_vanilla.pack", true),
+            ("!!190_expanded_with_characters.pack", false),
+            ("[mod]Lady_bian_FLC.pack", false),
+        ] {
+            assert_eq!(is_own_export(Path::new(name)), own, "{name}");
+        }
+    }
 
     #[test]
     fn campaign_tables_use_retail_db_versions() -> Result<()> {

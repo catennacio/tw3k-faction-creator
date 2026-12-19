@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::{Container, pack::Pack};
 
-use super::{Game, Localization, Row, field, localization, open_pack, rows};
+use super::{Game, Localization, Row, field, localization, open_pack, raw, rows};
 use crate::{
     config::{CAMPAIGN, CLASSES, SkillTree},
     portraits::words,
@@ -39,6 +39,8 @@ pub(crate) struct SkillEffect {
     pub icon: Option<(usize, String)>,
     /// The battle ability this effect grants, if any.
     pub ability: Option<String>,
+    /// The game's scope key, such as "character_to_character_own".
+    pub scope_key: String,
     priority: i64,
 }
 
@@ -53,6 +55,11 @@ pub(crate) struct Ability {
     /// What keeps a passive ability switched on, such as "Health below 50%". The game
     /// switches it off on its own once any of these stops holding.
     pub active_while: Vec<String>,
+    /// Whom it can be used on or works on: `Some(true)` for generals only, `Some(false)`
+    /// for units that are not generals, `None` for both.
+    pub generals: Option<bool>,
+    /// Other states its targets must be in, such as "Health below 20%".
+    pub target_conditions: Vec<String>,
     /// Stat changes while active: the value as shown, and the stat's name.
     pub stats: Vec<(String, String)>,
     pub duration: Option<f64>,
@@ -83,6 +90,20 @@ pub(crate) struct Ability {
     /// The unit size its damage figures are scaled for, as the game scales ability damage
     /// by the player's unit size setting; `None` when no figure was scaled.
     pub damage_scaled_for: Option<&'static str>,
+}
+
+impl Ability {
+    /// Whom the ability works on, when the game limits it to generals or to the units
+    /// that are not generals.
+    pub fn target_rule(&self) -> Option<&'static str> {
+        self.generals.map(|generals| {
+            if generals {
+                "Generals only"
+            } else {
+                "Units only, not generals"
+            }
+        })
+    }
 }
 
 /// One phase of an ability that changes over time.
@@ -228,6 +249,14 @@ pub(crate) struct SkillCatalog {
     defaults: BTreeMap<(String, &'static str), String>,
     /// Skill points a general has received by each rank, 1 to 10.
     pub rank_points: BTreeMap<u8, u8>,
+    /// The abilities each class's generic hero and general unit can field. The game only
+    /// lets a character use an ability their own battle unit lists.
+    unit_abilities: BTreeMap<String, BTreeSet<String>>,
+    /// For abilities that open with a wind-up the game animates only for some weapons,
+    /// such as Binding Fury's strike: the animation tables that can play it.
+    ability_animations: BTreeMap<String, BTreeSet<String>>,
+    /// Each class unit's own animation table, kept when the weapon sets none.
+    unit_animations: BTreeMap<String, String>,
 }
 
 fn available(row: &Row, mode: Mode) -> bool {
@@ -380,7 +409,7 @@ impl Game {
                         .unwrap_or_default()
                         .to_owned()
                 };
-                let title = label("localised_name");
+                let title = one_line(&label("localised_name"));
                 let image = field(&r, "image_path");
                 let icon = format!("ui/campaign ui/skills/{image}.png");
                 let icon = std::iter::once(self.pack.as_ref())
@@ -493,6 +522,43 @@ impl Game {
         let ability_source =
             Sources::new(&self.pack, ability_packs.iter().copied()).as_the_game_loads();
         let abilities = self.abilities(&ability_source, &ability_packs)?;
+        let class_units: BTreeSet<String> = CLASSES
+            .iter()
+            .flat_map(|class| Mode::ALL.map(|mode| class_unit(class.0, mode)))
+            .collect();
+        let mut unit_abilities = BTreeMap::<String, BTreeSet<String>>::new();
+        for row in ability_source.effective(
+            "land_units_to_unit_abilites_junctions",
+            &["land_unit", "ability"],
+        )? {
+            let unit = field(&row, "land_unit");
+            if class_units.contains(unit) {
+                unit_abilities
+                    .entry(unit.to_owned())
+                    .or_default()
+                    .insert(field(&row, "ability").to_owned());
+            }
+        }
+        let packs: Vec<&Pack> = std::iter::once(self.pack.as_ref())
+            .chain(ability_packs.iter().copied())
+            .collect();
+        // A campaign whose animation data can't be read keeps every weapon eligible.
+        let ability_animations =
+            ability_animations(&ability_source, &packs).unwrap_or_else(|error| {
+                eprintln!("Read which weapons can play each ability: {error:#}");
+                BTreeMap::new()
+            });
+        let unit_animations = ability_source
+            .effective("mens", &["key"])?
+            .into_iter()
+            .filter(|row| class_units.contains(&hero_unit(field(row, "key"))))
+            .map(|row| {
+                (
+                    field(&row, "key").to_owned(),
+                    field(&row, "animation").to_owned(),
+                )
+            })
+            .collect();
         let mut effects = self.skill_effects(&source, overlays, &abilities)?;
         // Skills the campaign packs leave without effects, but an enabled mod fills in.
         let stubs: BTreeSet<&str> = skills
@@ -516,8 +582,210 @@ impl Game {
             available_skills,
             defaults,
             rank_points,
+            unit_abilities,
+            ability_animations,
+            unit_animations,
         })
     }
+}
+
+/// The battle unit every character of class `subtype` the faction starts with leads in
+/// `mode`: the class's generic hero, or its generic general in Records. Officers made from a
+/// historical character keep their class's unit, not the historical one.
+pub(crate) fn class_unit(subtype: &str, mode: Mode) -> String {
+    let element = subtype.strip_prefix("3k_general_").unwrap_or(subtype);
+    let role = match mode {
+        Mode::Romance => "hero",
+        Mode::Historical => "general",
+    };
+    format!("3k_main_{role}_{element}_generic")
+}
+
+/// The generic hero unit of `unit`'s class, whose soldier entity a class's Records general
+/// also fields: "3k_main_general_metal_generic" becomes "3k_main_hero_metal_generic".
+fn hero_unit(unit: &str) -> String {
+    unit.replacen("3k_main_general_", "3k_main_hero_", 1)
+}
+
+const ABILITY_ANIMATIONS: &str = "db/special_ability_animations_tables/";
+const TARGET_FLAGS: &str = "db/special_ability_to_invalid_target_flags_tables/";
+const TRIGGERS: &str = "animations/database/trigger/animation_trigger_database.txt";
+
+/// The animation tables that can play each ability's wind-up. An ability names its wind-up
+/// stance; the game plays the stance through animation entries, each limited to the
+/// animation tables, and so the weapons, it lists. Abilities without a wind-up, or whose
+/// stance the game animates for everyone, are left out.
+fn ability_animations(
+    source: &Sources,
+    packs: &[&Pack],
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    // Animation entries by stance, later packs replacing earlier ones' entries.
+    let mut entries = BTreeMap::<String, String>::new();
+    for pack in packs {
+        let mut paths: Vec<_> = pack
+            .files()
+            .keys()
+            .filter(|path| path.starts_with(ABILITY_ANIMATIONS))
+            .cloned()
+            .collect();
+        paths.sort_unstable();
+        for path in paths {
+            entries.extend(
+                stance_entries(&raw(pack, &path)?).with_context(|| format!("Read {path}"))?,
+            );
+        }
+    }
+    let triggers = packs
+        .iter()
+        .rev()
+        .find(|pack| pack.file(TRIGGERS, false).is_some())
+        .context("Missing the animation trigger database")?;
+    let text = String::from_utf8_lossy(&raw(triggers, TRIGGERS)?).into_owned();
+    // Keys carry their kind, as in "Ability_bindingfury_inf [[entry]]".
+    let text = regex::Regex::new(r" \[\[[a-z_]+\]\]")?.replace_all(&text, "");
+    let database: serde_json::Value =
+        serde_json::from_str(&text).context("Read the animation trigger database")?;
+    let mut tables_by_entry = BTreeMap::<String, BTreeSet<String>>::new();
+    for (key, entry) in database["Data"]
+        .as_object()
+        .context("The animation trigger database has no entries")?
+    {
+        let tables = tables_by_entry.entry(key.to_lowercase()).or_default();
+        let bundles = entry.as_object().into_iter().flatten();
+        for (_, bundle) in bundles {
+            for (_, animation) in bundle.as_object().into_iter().flatten() {
+                for (_, filter) in animation["Filters"].as_object().into_iter().flatten() {
+                    if filter["Type"] == "animation_table" && filter["Equals"] == true {
+                        if let Some(table) = filter["Value"].as_str() {
+                            tables.insert(table.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A stance with an entry the database lacks, or plays for every table, is unrestricted.
+    let mut stance_tables = BTreeMap::<&str, BTreeSet<String>>::new();
+    let mut unrestricted = BTreeSet::<&str>::new();
+    for (entry, stance) in &entries {
+        match tables_by_entry
+            .get(entry)
+            .filter(|tables| !tables.is_empty())
+        {
+            Some(tables) => stance_tables
+                .entry(stance)
+                .or_default()
+                .extend(tables.iter().cloned()),
+            None => {
+                unrestricted.insert(stance);
+            }
+        }
+    }
+    Ok(source
+        .effective("unit_special_abilities", &["key"])?
+        .into_iter()
+        .filter_map(|row| {
+            let stance = field(&row, "wind_up_stance");
+            if unrestricted.contains(stance) {
+                return None;
+            }
+            let tables = stance_tables.get(stance)?;
+            Some((field(&row, "key").to_owned(), tables.clone()))
+        })
+        .collect())
+}
+
+/// A name as one line: some of the game's and mods' names carry stray line breaks,
+/// written as an escaped "\n" (as in "Discombobulate\n"), which a title never shows.
+fn one_line(text: &str) -> String {
+    text.replace("\\\\n", " ")
+        .replace("\\n", " ")
+        .replace("\\r", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Reads a version-0 table file whose layout the bundled schema lacks.
+struct Reader<'a>(&'a [u8], usize);
+
+impl<'a> Reader<'a> {
+    /// A reader past the table's header, with its row count.
+    fn table(bytes: &'a [u8], table: &str) -> Result<(Self, u32)> {
+        let mut reader = Reader(bytes, 0);
+        if bytes.starts_with(&[0xfd, 0xfe, 0xfc, 0xff]) {
+            reader.take(4)?;
+            let len = reader.u16()? as usize;
+            reader.take(len * 2)?;
+        }
+        ensure!(
+            !reader.0[reader.1..].starts_with(&[0xfc, 0xfd, 0xfe, 0xff]),
+            "Unknown {table} table version"
+        );
+        reader.u8()?;
+        let count = reader.u32()?;
+        Ok((reader, count))
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.1 + n;
+        ensure!(end <= self.0.len(), "The table ends early");
+        let bytes = &self.0[self.1..end];
+        self.1 = end;
+        Ok(bytes)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u32(&mut self) -> Result<u32> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn string(&mut self) -> Result<String> {
+        let len = self.u16()? as usize;
+        Ok(String::from_utf8(self.take(len)?.to_vec())?)
+    }
+}
+
+/// The (flag, ability) rows of a `special_ability_to_invalid_target_flags` table file,
+/// which the bundled schema lacks: each names a state that rules a unit out as the
+/// ability's target.
+fn target_flags(bytes: &[u8]) -> Result<Vec<(String, String)>> {
+    let table = "special_ability_to_invalid_target_flags";
+    let (mut reader, count) = Reader::table(bytes, table)?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        let flag = reader.string()?;
+        rows.push((flag, reader.string()?));
+    }
+    ensure!(reader.1 == bytes.len(), "Unexpected {table} layout");
+    Ok(rows)
+}
+
+/// The (animation entry, stance) rows of a `special_ability_animations` table file. The
+/// bundled schema lacks the table, so its records are read by hand: a flag, an optional
+/// reaction entry, three more flags, then the entry and the stance it plays.
+fn stance_entries(bytes: &[u8]) -> Result<Vec<(String, String)>> {
+    let (mut reader, count) = Reader::table(bytes, "special_ability_animations")?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        reader.u8()?;
+        if reader.u8()? != 0 {
+            reader.string()?;
+        }
+        reader.take(3)?;
+        let entry = reader.string()?.to_lowercase();
+        let stance = reader.string()?;
+        rows.push((entry, stance));
+    }
+    ensure!(
+        reader.1 == bytes.len(),
+        "Unexpected special_ability_animations layout"
+    );
+    Ok(rows)
 }
 
 /// The skill points a general has received on reaching each rank, 1 to 10, counted
@@ -674,6 +942,7 @@ impl Game {
                     scope,
                     icon,
                     ability,
+                    scope_key: field(&row, "effect_scope").to_owned(),
                     priority,
                 });
             }
@@ -772,6 +1041,44 @@ impl Game {
                     .entry(field(&row, "special_ability").to_owned())
                     .or_default()
                     .push(label);
+            }
+        }
+        // States that rule a unit out as a target. Commander-class units are generals.
+        let mut generals = BTreeMap::<String, bool>::new();
+        let mut target_conditions = BTreeMap::<String, Vec<String>>::new();
+        let mut seen = BTreeSet::new();
+        for pack in std::iter::once(self.pack.as_ref()).chain(overlays.iter().copied()) {
+            let mut paths: Vec<_> = pack
+                .files()
+                .keys()
+                .filter(|path| path.starts_with(TARGET_FLAGS))
+                .cloned()
+                .collect();
+            paths.sort_unstable();
+            for path in paths {
+                let rows = raw(pack, &path).and_then(|bytes| target_flags(&bytes));
+                let rows = rows.unwrap_or_else(|error| {
+                    eprintln!("Skipped {path}: {error:#}");
+                    Vec::new()
+                });
+                for (flag, ability) in rows {
+                    if !seen.insert((flag.clone(), ability.clone())) {
+                        continue;
+                    }
+                    match flag.as_str() {
+                        "unit_is_not_commander_class" => {
+                            generals.insert(ability, true);
+                        }
+                        "unit_is_commander_class" => {
+                            generals.insert(ability, false);
+                        }
+                        _ => {
+                            if let Some(label) = flag_text(&flag) {
+                                target_conditions.entry(ability).or_default().push(label);
+                            }
+                        }
+                    }
+                }
             }
         }
         // A flag's alternate text names the state the ability needs, so the flags that
@@ -1175,12 +1482,16 @@ impl Game {
                 key.to_owned(),
                 Ability {
                     title: text(format!("unit_abilities_onscreen_name_{key}"))
+                        .map(|title| one_line(&title))
+                        .filter(|title| !title.is_empty())
                         .unwrap_or_else(|| words(key)),
                     kind: text(format!("unit_ability_types_onscreen_name_{kind_key}"))
                         .unwrap_or_default(),
                     icon,
                     conditions: flags.remove(key).unwrap_or_default(),
                     active_while: active_while.remove(key).unwrap_or_default(),
+                    generals: generals.get(key).copied(),
+                    target_conditions: target_conditions.remove(key).unwrap_or_default(),
                     stats: lines,
                     duration,
                     cooldown: special
@@ -1278,6 +1589,43 @@ fn usable(tree: &Preset, mode: Mode) -> bool {
 }
 
 impl SkillCatalog {
+    /// Whether a character of class `subtype` can use the battle abilities `skill` gives
+    /// them in `mode`. Skills that only change numbers, or give their abilities to the
+    /// character's retinue or army, suit every class. When the campaign lists no abilities
+    /// for the class's unit, every skill counts as usable.
+    ///
+    /// `weapon` is the animation table the equipped weapon gives, if it sets one; the
+    /// class unit's own applies otherwise. Abilities with a wind-up, such as melee attacks,
+    /// need a weapon whose animations include it, mounted or on foot.
+    pub fn usable_by(&self, skill: &str, subtype: &str, mode: Mode, weapon: Option<&str>) -> bool {
+        let unit = class_unit(subtype, mode);
+        let allowed = self.unit_abilities.get(&unit);
+        let table = weapon.or_else(|| {
+            self.unit_animations
+                .get(&hero_unit(&unit))
+                .map(String::as_str)
+        });
+        self.effects
+            .range((skill.to_owned(), i64::MIN)..=(skill.to_owned(), i64::MAX))
+            .flat_map(|(_, lines)| lines)
+            .filter(|line| line.scope_key == "character_to_character_own")
+            .filter_map(|line| line.ability.as_deref())
+            .all(|ability| {
+                allowed.is_none_or(|allowed| allowed.contains(ability))
+                    && self.weapon_plays(ability, table)
+            })
+    }
+
+    /// Whether a character animated by `table` can play `ability`'s wind-up, mounted or on
+    /// foot. Weapons name their mounted table; the game swaps in the matching infantry one.
+    fn weapon_plays(&self, ability: &str, table: Option<&str>) -> bool {
+        let (Some(tables), Some(table)) = (self.ability_animations.get(ability), table) else {
+            return true;
+        };
+        let on_foot = table.replacen("cavalry_", "infantry_", 1);
+        tables.contains(table) || tables.contains(&on_foot)
+    }
+
     pub fn presets(&self, mode: Mode) -> impl Iterator<Item = &Preset> {
         self.presets.iter().filter(move |p| usable(p, mode))
     }
@@ -1513,6 +1861,65 @@ pub(crate) mod tests {
         value.as_object().unwrap().clone()
     }
 
+    #[test]
+    fn names_drop_stray_line_breaks() {
+        assert_eq!(one_line("Discombobulate\\\\n"), "Discombobulate");
+        assert_eq!(one_line("Discombobulate\\n"), "Discombobulate");
+        assert_eq!(one_line(" Heavenly\\nGrace \n"), "Heavenly Grace");
+        assert_eq!(one_line("Mending"), "Mending");
+    }
+
+    #[test]
+    fn target_flags_read_flag_and_ability_rows() -> Result<()> {
+        let string = |s: &str| [&(s.len() as u16).to_le_bytes()[..], s.as_bytes()].concat();
+        let mut bytes = vec![0xfd, 0xfe, 0xfc, 0xff, 1, 0, b'x', 0, 1, 2, 0, 0, 0];
+        bytes.extend(string("unit_is_not_commander_class"));
+        bytes.extend(string("3k_dlc05_ability_mending"));
+        bytes.extend(string("health_above_20%"));
+        bytes.extend(string("ep_dyn_ability_executioner"));
+        assert_eq!(
+            target_flags(&bytes)?,
+            [
+                (
+                    "unit_is_not_commander_class".into(),
+                    "3k_dlc05_ability_mending".into()
+                ),
+                (
+                    "health_above_20%".into(),
+                    "ep_dyn_ability_executioner".into()
+                ),
+            ]
+        );
+        assert!(target_flags(&bytes[..bytes.len() - 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stance_entries_read_rows_with_and_without_a_reaction() -> Result<()> {
+        let string = |s: &str| [&(s.len() as u16).to_le_bytes()[..], s.as_bytes()].concat();
+        let mut bytes = vec![0xfd, 0xfe, 0xfc, 0xff, 1, 0, b'x', 0, 1, 2, 0, 0, 0];
+        bytes.extend([1, 0, 1, 0, 0]);
+        bytes.extend(string("Ability_BindingFury_inf"));
+        bytes.extend(string("ability_bindingfury"));
+        bytes.extend([0, 1]);
+        bytes.extend(string("ability_godofwar_reaction"));
+        bytes.extend([1, 0, 0]);
+        bytes.extend(string("ability_godofwar_cav"));
+        bytes.extend(string("ability_godofwar"));
+        assert_eq!(
+            stance_entries(&bytes)?,
+            [
+                (
+                    "ability_bindingfury_inf".into(),
+                    "ability_bindingfury".into()
+                ),
+                ("ability_godofwar_cav".into(), "ability_godofwar".into()),
+            ]
+        );
+        assert!(stance_entries(&bytes[..bytes.len() - 1]).is_err());
+        Ok(())
+    }
+
     pub(crate) fn fixture() -> SkillCatalog {
         let nodes = [
             ("starter", 1, "", 1, false),
@@ -1576,6 +1983,9 @@ pub(crate) mod tests {
             skills,
             effects: BTreeMap::new(),
             abilities: BTreeMap::new(),
+            unit_abilities: BTreeMap::new(),
+            ability_animations: BTreeMap::new(),
+            unit_animations: BTreeMap::new(),
             defaults: BTreeMap::new(),
             rank_points: (1..=10).map(|rank| (rank, rank - 1)).collect(),
         }
@@ -1630,6 +2040,9 @@ pub(crate) mod tests {
             skills,
             effects: BTreeMap::new(),
             abilities: BTreeMap::new(),
+            unit_abilities: BTreeMap::new(),
+            ability_animations: BTreeMap::new(),
+            unit_animations: BTreeMap::new(),
             defaults: BTreeMap::new(),
             rank_points: (1..=10).map(|rank| (rank, rank - 1)).collect(),
         }

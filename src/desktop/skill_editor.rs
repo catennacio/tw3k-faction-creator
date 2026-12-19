@@ -33,6 +33,14 @@ impl Editor {
         self.member().starting_rank.unwrap_or(1)
     }
 
+    /// The animation table the character's starting weapon gives them in `mode`, if it
+    /// sets one; battle abilities with a wind-up need a weapon that animates it.
+    fn weapon_animation(&self, mode: Mode) -> Option<String> {
+        let weapon = self.worn_equipment().remove("weapon")?;
+        let items = self.equipment_catalog().ok()?;
+        items.get(&weapon)?.animation(mode).map(str::to_owned)
+    }
+
     pub(super) fn skill_catalog(&self) -> Result<&SkillCatalog, &str> {
         self.character_catalog()?
             .skills
@@ -282,6 +290,8 @@ impl Editor {
         let query = self.query(cx);
         let filters = self.skill_filters.clone();
         let conditions = condition_choices(catalog);
+        let subtype = build.subtype.as_str();
+        let weapon = self.weapon_animation(mode);
         let mut entries: Vec<(&str, &crate::game::skills::Skill)> = catalog
             .choices(preset, node, saved, mode, starting_rank)
             .chain(
@@ -292,6 +302,7 @@ impl Editor {
             .filter(|(key, skill)| {
                 let ability = skill_ability(catalog, key);
                 filters.matches(key, skill, ability)
+                    && (!filters.usable || catalog.usable_by(key, subtype, mode, weapon.as_deref()))
                     && filters
                         .scope
                         .is_none_or(|scope| skill_scopes(catalog, key).contains(&scope))
@@ -521,6 +532,30 @@ impl Editor {
             .items_end()
             .flex_wrap()
             .child(super::catalog::filter_menu(
+                "Can use",
+                vec![
+                    (false, "Any class".to_owned()),
+                    (
+                        true,
+                        format!("{} can use", class_name(&self.character().subtype)),
+                    ),
+                ],
+                filters.usable,
+                |this, usable| this.skill_filters.usable = usable,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
+                "Works on",
+                vec![
+                    (None, "Anyone"),
+                    (Some(true), "Generals only"),
+                    (Some(false), "Units only"),
+                ],
+                filters.generals,
+                |this, generals| this.skill_filters.generals = generals,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
                 "Kind",
                 vec![
                     (None, "All skills"),
@@ -622,16 +657,28 @@ impl Editor {
                 } else {
                     "Active ability"
                 };
-                if ability.kind.is_empty() {
+                let tags = if ability.kind.is_empty() {
                     kind.to_owned()
                 } else {
                     format!("{kind} · {}", ability.kind)
+                };
+                match ability.target_rule() {
+                    Some(rule) => format!("{tags} · {rule}"),
+                    None => tags,
                 }
             }
             None => "Effects".to_owned(),
         };
         // Several skills share a name; the class or attribute and variant tell them apart.
         let tags = format!("{tags} · {}", skill_variant(key));
+        let build = self.character();
+        let mode = self.attribute_mode;
+        let weapon = self.weapon_animation(mode);
+        let tags = if catalog.usable_by(key, &build.subtype, mode, weapon.as_deref()) {
+            tags
+        } else {
+            format!("{} can't use · {tags}", class_name(&build.subtype))
+        };
         let key_owned = key.to_owned();
         let summary = catalog
             .effects_at(key, 1)
@@ -794,9 +841,23 @@ const ABILITY_GROUPS: &[&str] = &[
     "Active debuff",
     "Passive buff",
     "Passive debuff",
+    HEAL,
     "Formation",
     "Other",
 ];
+
+/// Abilities that restore health, whatever their type: a choice beside the types, since
+/// healers come as active and passive buffs alike.
+const HEAL: &str = "Heal";
+
+/// Whether `ability` restores its user's health or revives fallen soldiers, at any phase.
+fn heals(ability: &crate::game::skills::Ability) -> bool {
+    ability
+        .behaviours
+        .iter()
+        .chain(ability.stages.iter().flat_map(|stage| &stage.behaviours))
+        .any(|line| line.starts_with("Heals ") || line.starts_with("Revives fallen soldiers"))
+}
 
 /// The category an ability type belongs to, such as "Missile attack" for
 /// "Missile Attack (Targeted)".
@@ -839,7 +900,11 @@ fn ability_groups(catalog: &SkillCatalog) -> Vec<&'static str> {
     let found: std::collections::BTreeSet<&str> = catalog
         .skills
         .keys()
-        .filter_map(|key| ability_group(&skill_ability(catalog, key)?.kind))
+        .filter_map(|key| skill_ability(catalog, key))
+        .flat_map(|ability| {
+            let heal = heals(ability).then_some(HEAL);
+            ability_group(&ability.kind).into_iter().chain(heal)
+        })
         .collect();
     ABILITY_GROUPS
         .iter()
@@ -960,6 +1025,11 @@ pub(super) struct SkillFilters {
     /// What the skill's ability needs to be usable or switched on: an index into
     /// `condition_choices`.
     enabled_if: Option<usize>,
+    /// Only skills whose abilities the edited character's class can use in battle.
+    usable: bool,
+    /// `Some(true)` for abilities that work on generals only, `Some(false)` for those
+    /// that work only on the units that are not generals.
+    generals: Option<bool>,
 }
 
 impl SkillFilters {
@@ -976,7 +1046,13 @@ impl SkillFilters {
         };
         self.kind.is_none_or(|wanted| wanted == kind)
             && self.ability_group.is_none_or(|wanted| {
-                ability.is_some_and(|a| ability_group(&a.kind) == Some(wanted))
+                ability.is_some_and(|a| {
+                    if wanted == HEAL {
+                        heals(a)
+                    } else {
+                        ability_group(&a.kind) == Some(wanted)
+                    }
+                })
             })
             && self
                 .element
@@ -984,6 +1060,9 @@ impl SkillFilters {
             && self
                 .unique
                 .is_none_or(|unique| unique == skill.unique_to.is_some())
+            && self
+                .generals
+                .is_none_or(|generals| ability.is_some_and(|a| a.generals == Some(generals)))
     }
 }
 
@@ -1096,6 +1175,14 @@ fn enabling_conditions(ability: &crate::game::skills::Ability) -> impl Iterator<
         .peekable();
     let always = conditions.peek().is_none().then_some("Always");
     always.into_iter().chain(conditions)
+}
+
+/// The class's name, such as "Sentinel".
+fn class_name(subtype: &str) -> &str {
+    crate::config::CLASSES
+        .iter()
+        .find(|class| class.0 == subtype)
+        .map_or(subtype, |class| class.1)
 }
 
 /// The "Enabled if" menu's choices: "Always" first, then every condition some skill's

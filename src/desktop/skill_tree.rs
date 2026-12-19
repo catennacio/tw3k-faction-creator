@@ -761,6 +761,15 @@ pub(super) fn ability_card(
     if !ability.affects.is_empty() {
         aims.push(format!("Affects: {}", ability.affects.join(", ")));
     }
+    if let Some(rule) = ability.target_rule() {
+        aims.push(format!("Works on: {rule}"));
+    }
+    if !ability.target_conditions.is_empty() {
+        aims.push(format!(
+            "Targets must be: {}",
+            ability.target_conditions.join(", ")
+        ));
+    }
     let mut timing = Vec::new();
     if let Some(duration) = ability.duration {
         timing.push((format!("{duration}s"), "Duration".to_owned()));
