@@ -2,9 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{
-    Disableable, Sizable, WindowExt as _,
-};
+use gpui_component::{Disableable, Sizable, WindowExt as _};
 use uuid::Uuid;
 
 use super::{

@@ -233,7 +233,11 @@ pub(super) fn subject_details(editor: &Editor, subject: &Subject, wide: bool) ->
                                         div()
                                             .w(ui_length(18.))
                                             .flex_shrink_0()
-                                            .text_color(rgb(if *liked { super::GAIN } else { super::LOSS }))
+                                            .text_color(rgb(if *liked {
+                                                super::GAIN
+                                            } else {
+                                                super::LOSS
+                                            }))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child(if *liked { "✓" } else { "✗" }),
                                     )
@@ -587,16 +591,19 @@ impl MapCard {
                         ),
                 )
             })
-            .when_some(self.footer.clone().filter(|_| footer), |card, (text, own)| {
-                card.child(
-                    caption(text)
-                        .mt_1()
-                        .pt_1()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .text_color(rgb(if own { GOLD } else { super::MUTED })),
-                )
-            })
+            .when_some(
+                self.footer.clone().filter(|_| footer),
+                |card, (text, own)| {
+                    card.child(
+                        caption(text)
+                            .mt_1()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .text_color(rgb(if own { GOLD } else { super::MUTED })),
+                    )
+                },
+            )
     }
 }
 
@@ -615,9 +622,13 @@ impl Render for MapCard {
             .child(
                 // Names stand out in gold, like the player's own start; under a commandery,
                 // a settlement's name is smaller.
-                if self.kicker.is_some() { caption(self.title.clone()).mt(gpui::px(-2.)) } else { body(self.title.clone()) }
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(GOLD)),
+                if self.kicker.is_some() {
+                    caption(self.title.clone()).mt(gpui::px(-2.))
+                } else {
+                    body(self.title.clone())
+                }
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(GOLD)),
             )
             .child(self.details(true, false))
     }

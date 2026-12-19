@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component", "dep:raw-window-handle", "dep:rfd", "dep:rodio", "dep:windows-sys", "dep:ww2ogg"]
+desktop = ["dep:async-channel", "dep:fastrand", "dep:futures", "dep:gpui", "dep:mimalloc", "dep:gpui-component", "dep:raw-window-handle", "dep:rfd", "dep:rodio", "dep:windows-sys", "dep:ww2ogg"]
 
 [dependencies]
 anyhow = "1"
@@ -24,9 +24,12 @@ clap = { version = "4", features = ["derive"] }
 fastrand = { version = "2", optional = true }
 gpui = { version = "=0.2.2", optional = true, default-features = false }
 gpui-component = { version = "=0.5.1", optional = true }
+futures = { version = "0.3", optional = true }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 indexmap = "2"
+# The system allocators keep most of what a campaign load frees, in fragmented pages.
+mimalloc = { version = "0.1", optional = true, default-features = false }
 liblzma-sys = { version = "=0.4.9", features = ["static"] }
 png = "0.18"
 raw-window-handle = { version = "0.6", optional = true }

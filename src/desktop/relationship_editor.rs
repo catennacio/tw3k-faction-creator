@@ -305,10 +305,10 @@ impl Editor {
             )
             .child(
                 panel()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .gap_2()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .gap_2()
                     .child(caption(if state.side == 0 {
                         "Choose the first character"
                     } else {

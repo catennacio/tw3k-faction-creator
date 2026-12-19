@@ -20,9 +20,9 @@ use gpui::{
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
-    menu::DropdownMenu as _,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
+    menu::DropdownMenu as _,
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -55,6 +55,7 @@ mod map_portraits;
 mod military_picker;
 mod portrait_picker;
 mod unit_tooltip;
+mod visible_images;
 use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_card;
@@ -136,13 +137,29 @@ impl Artwork {
         id
     }
 
+    /// The pack at `path`, shared with whoever already has it open for artwork.
+    fn open(&self, path: &Path) -> Result<Arc<Pack>> {
+        let wanted = path.to_string_lossy().replace('\\', "/");
+        let open = self.packs.read().unwrap();
+        if let Some(pack) = open.values().find(|pack| pack.disk_file_path() == &wanted) {
+            return Ok(pack.clone());
+        }
+        drop(open);
+        Ok(Arc::new(game::open_pack(path)?))
+    }
+
     fn discard(&self, id: usize) {
         self.packs.write().unwrap().remove(&id);
         self.portraits.write().unwrap().remove(&id);
     }
 
-    fn register_portraits(&self, portraits: portrait_picker::ComposedAssets) -> usize {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
+    /// Registers composed portraits, under `id` to replace what it held.
+    fn register_portraits(
+        &self,
+        id: Option<usize>,
+        portraits: portrait_picker::ComposedAssets,
+    ) -> usize {
+        let id = id.unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed));
         self.portraits
             .write()
             .unwrap()
@@ -155,6 +172,13 @@ impl AssetSource for Artwork {
     fn load(&self, key: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some(icon) = rail_icon(key) {
             return Ok(Some(Cow::Borrowed(icon)));
+        }
+        if let Some((inner, size)) = key.rsplit_once(FIT_SUFFIX)
+            && let Ok(size) = size.parse::<u32>()
+        {
+            return Ok(self
+                .load(inner)?
+                .map(|bytes| Cow::Owned(fitted_image(bytes.into_owned(), size))));
         }
         if key == "icons/loader.svg" {
             return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"/></svg>"#)));
@@ -348,17 +372,29 @@ fn rail_icon(key: &str) -> Option<&'static [u8]> {
     }
     Some(match key {
         // A hanging banner: a rod with two finials and a pennant ending in a point.
-        "icons/flag.svg" => icon!(r#"<path d="M3 3.5H21" fill="none"/><circle cx="3" cy="3.5" r="0.6"/><circle cx="21" cy="3.5" r="0.6"/><path d="M6 5.5H18V18L12 21L6 18Z" stroke="none"/>"#),
+        "icons/flag.svg" => icon!(
+            r#"<path d="M3 3.5H21" fill="none"/><circle cx="3" cy="3.5" r="0.6"/><circle cx="21" cy="3.5" r="0.6"/><path d="M6 5.5H18V18L12 21L6 18Z" stroke="none"/>"#
+        ),
         // A court: an official's winged hat above a seated figure's shoulders.
-        "icons/court.svg" => icon!(r#"<path d="M2.5 6.5H21.5" fill="none"/><path d="M8 7V4.5Q8 3 9.5 3H14.5Q16 3 16 4.5V7Z" stroke="none"/><circle cx="12" cy="11" r="3" stroke="none"/><path d="M4.5 21.5Q4.5 15.5 12 15.5Q19.5 15.5 19.5 21.5Z" stroke="none"/>"#),
+        "icons/court.svg" => icon!(
+            r#"<path d="M2.5 6.5H21.5" fill="none"/><path d="M8 7V4.5Q8 3 9.5 3H14.5Q16 3 16 4.5V7Z" stroke="none"/><circle cx="12" cy="11" r="3" stroke="none"/><path d="M4.5 21.5Q4.5 15.5 12 15.5Q19.5 15.5 19.5 21.5Z" stroke="none"/>"#
+        ),
         // Two figures, linked.
-        "icons/relationships.svg" => icon!(r#"<circle cx="7.5" cy="7" r="3" stroke="none"/><circle cx="16.5" cy="7" r="3" stroke="none"/><path d="M1.5 19.5Q1.5 13 7.5 13Q10.5 13 12 14.6Q13.5 13 16.5 13Q22.5 13 22.5 19.5Z" stroke="none"/>"#),
+        "icons/relationships.svg" => icon!(
+            r#"<circle cx="7.5" cy="7" r="3" stroke="none"/><circle cx="16.5" cy="7" r="3" stroke="none"/><path d="M1.5 19.5Q1.5 13 7.5 13Q10.5 13 12 14.6Q13.5 13 16.5 13Q22.5 13 22.5 19.5Z" stroke="none"/>"#
+        ),
         // A walled city gate under a tiered roof.
-        "icons/settlement.svg" => icon!(r#"<path d="M2 9.5L12 4L22 9.5Z"/><path d="M4 11.5H20V21H14.5V16.5Q14.5 14 12 14Q9.5 14 9.5 16.5V21H4Z" stroke="none"/><path d="M2.5 21H21.5" fill="none"/>"#),
+        "icons/settlement.svg" => icon!(
+            r#"<path d="M2 9.5L12 4L22 9.5Z"/><path d="M4 11.5H20V21H14.5V16.5Q14.5 14 12 14Q9.5 14 9.5 16.5V21H4Z" stroke="none"/><path d="M2.5 21H21.5" fill="none"/>"#
+        ),
         // A county: one thatched hut, its door open, simpler than the city's walled gate.
-        "icons/county.svg" => icon!(r#"<path d="M2.5 12L12 4.5L21.5 12Z"/><path d="M6 12.5H18V20.5H14V16Q14 14.5 12 14.5Q10 14.5 10 16V20.5H6Z" stroke="none"/>"#),
+        "icons/county.svg" => icon!(
+            r#"<path d="M2.5 12L12 4.5L21.5 12Z"/><path d="M6 12.5H18V20.5H14V16Q14 14.5 12 14.5Q10 14.5 10 16V20.5H6Z" stroke="none"/>"#
+        ),
         // An arrow rising out of a tray.
-        "icons/export.svg" => icon!(r#"<path d="M12 3.5V13" fill="none"/><path d="M7.5 8L12 3.5L16.5 8" fill="none"/><path d="M3 13.5H8.5V16.5H15.5V13.5H21V21H3Z" stroke="none"/>"#),
+        "icons/export.svg" => icon!(
+            r#"<path d="M12 3.5V13" fill="none"/><path d="M7.5 8L12 3.5L16.5 8" fill="none"/><path d="M3 13.5H8.5V16.5H15.5V13.5H21V21H3Z" stroke="none"/>"#
+        ),
         _ => return None,
     })
 }
@@ -368,7 +404,11 @@ impl Page {
     const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Identity, "Faction", "icons/flag.svg"),
         (Self::Officers, "Court", "icons/court.svg"),
-        (Self::Relationships, "Relationships", "icons/relationships.svg"),
+        (
+            Self::Relationships,
+            "Relationships",
+            "icons/relationships.svg",
+        ),
         (Self::Settlement, "Settlement", "icons/settlement.svg"),
         (Self::Review, "Review & export", "icons/export.svg"),
     ];
@@ -424,6 +464,9 @@ struct Editor {
     library: Option<Library>,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
+    /// 190 Expanded's region and character packs, registered for artwork as soon as they
+    /// open so portraits need not wait for the rest of the campaign to read.
+    expanded_art: Option<[usize; 2]>,
     campaign_preview: Option<CampaignPreview>,
     /// The step the game loader is on, written by its background thread.
     load_stage: Arc<std::sync::Mutex<String>>,
@@ -432,6 +475,9 @@ struct Editor {
     source: Option<PathBuf>,
     galleries: HashMap<Option<PathBuf>, Result<Gallery, String>>,
     pending_galleries: std::collections::HashSet<Option<PathBuf>>,
+    /// Held while a gallery is built. Each build decodes thousands of full-size images,
+    /// and builds running side by side raise the peak the allocator then keeps.
+    gallery_builds: Arc<std::sync::Mutex<()>>,
     gallery_epoch: u64,
     workshop: Vec<PathBuf>,
     show_workshop: bool,
@@ -568,6 +614,10 @@ struct Editor {
     /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
     /// doesn't compose every portrait at once.
     portrait_window: std::ops::Range<usize>,
+    /// The portrait picker's images, dropped with the picker. See [`VisibleImages`].
+    portrait_images: std::cell::RefCell<Option<Entity<visible_images::VisibleImages>>>,
+    /// Whether this render drew the portrait picker.
+    portrait_images_drawn: std::cell::Cell<bool>,
     /// Career and equipment cards render in full only near the visible area.
     career_cards: lazy_cards::LazyCards,
     equipment_cards: lazy_cards::LazyCards,
@@ -808,12 +858,14 @@ impl Editor {
             library: None,
             expanded_map: None,
             expanded_loading: false,
+            expanded_art: None,
             campaign_preview: None,
             load_stage: Default::default(),
             load_ticker: false,
             source: None,
             galleries: HashMap::new(),
             pending_galleries: Default::default(),
+            gallery_builds: Default::default(),
             gallery_epoch: 0,
             workshop: Vec::new(),
             show_workshop: false,
@@ -895,6 +947,8 @@ impl Editor {
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
             portrait_window: 0..PORTRAIT_WINDOW,
+            portrait_images: Default::default(),
+            portrait_images_drawn: Default::default(),
             career_cards: Default::default(),
             equipment_cards: Default::default(),
             trait_cards: Default::default(),
@@ -1015,10 +1069,13 @@ impl Editor {
                             editor.relationship_editor = Default::default();
                             editor.load_campaign_roster(cx);
                             editor.expanded_loading = false;
-                            if let Some(Ok(map)) = editor.expanded_map.take() {
-                                for id in map.art.into_iter().chain(map.mtu_art.map(|(id, _)| id)) {
-                                    editor.artwork.discard(id);
-                                }
+                            let mtu = match editor.expanded_map.take() {
+                                Some(Ok(map)) => map.mtu_art.map(|(id, _)| id),
+                                _ => None,
+                            };
+                            let art = editor.expanded_art.take().into_iter().flatten();
+                            for id in art.chain(mtu) {
+                                editor.artwork.discard(id);
                             }
                             editor.clear_galleries();
                             editor.load_expanded(cx);
@@ -1035,7 +1092,7 @@ impl Editor {
     }
 
     fn load_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let source = Some(path);
+        let source = Some(game::real_path(&path));
         if self.galleries.get(&source).is_some_and(Result::is_err) {
             self.galleries.remove(&source);
         }
@@ -1076,14 +1133,12 @@ impl Editor {
     fn refresh_galleries(&mut self, cx: &mut Context<Self>) {
         let Some(lib) = &self.library else { return };
         let overlays = if self.config.expanded_compat {
-            match &self.expanded_map {
-                Some(Ok(map)) => Some(map.art),
-                Some(Err(e)) => {
-                    self.source_error = Some(e.clone());
-                    return;
-                }
-                None => return,
+            if let Some(Err(e)) = &self.expanded_map {
+                self.source_error = Some(e.clone());
+                return;
             }
+            let Some(ids) = self.expanded_art else { return };
+            Some(ids)
         } else if self.config.trom_compat {
             let Some(ids) = lib.trom_art else {
                 self.source_error =
@@ -1145,16 +1200,25 @@ impl Editor {
             if self.galleries.contains_key(&path) || !self.pending_galleries.insert(path.clone()) {
                 continue;
             }
+            // The characters already using this pack: their portraits are built first.
+            let keys: Vec<String> = [&self.config.founder.character, self.character()]
+                .into_iter()
+                .chain(self.config.officers.iter().map(|o| &o.character))
+                .chain(self.saved_officers.entries().map(|(_, o)| &o.character))
+                .filter(|c| c.portrait_pack == path && !c.art_set.is_empty())
+                .map(|c| c.art_set.clone())
+                .collect();
             let artwork = self.artwork.clone();
             let epoch = self.gallery_epoch;
             let mut providers = packs.clone();
             let chosen = path.clone();
-            let work = cx.background_executor().spawn(async move {
+            let builds = self.gallery_builds.clone();
+            let executor = cx.background_executor().clone();
+            let first = executor.spawn(async move {
                 let source = chosen
                     .as_deref()
-                    .map(game::open_pack)
-                    .transpose()?
-                    .map(Arc::new);
+                    .map(|path| artwork.open(path))
+                    .transpose()?;
                 let campaign: Vec<_> = providers[1..].iter().map(|(_, p)| p.as_ref()).collect();
                 let rows =
                     portraits::campaign_catalog(&providers[0].1, &campaign, source.as_deref())?;
@@ -1163,43 +1227,91 @@ impl Editor {
                     providers.push((id, pack));
                     id
                 });
-                Ok::<_, anyhow::Error>(Gallery::new(rows, &providers, workshop_id, &artwork))
+                let partial =
+                    Gallery::partial(rows.clone(), &providers, workshop_id, &artwork, &keys);
+                Ok::<_, anyhow::Error>((partial, rows, providers, artwork))
             });
             cx.spawn(async move |entity, cx| {
-                let result = work.await.map_err(|e| format!("{e:#}"));
+                let (partial, rows, providers, artwork) = match first.await {
+                    Ok(first) => first,
+                    Err(error) => {
+                        let error = format!("{error:#}");
+                        entity
+                            .update(cx, |editor, cx| {
+                                if editor.gallery_epoch == epoch {
+                                    editor.pending_galleries.remove(&path);
+                                    editor.offer_gallery(path, Err(error));
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        return;
+                    }
+                };
+                // Show the characters' portraits now; the picker waits for the rest, which
+                // reuses the partial gallery's artwork ids.
+                let ids = partial.artwork_ids();
+                let rest = executor.spawn(async move {
+                    let _one_at_a_time = builds.lock().unwrap_or_else(|e| e.into_inner());
+                    Gallery::complete_from(ids, rows, &providers, &artwork)
+                });
+                let shown = entity
+                    .update(cx, |editor, cx| {
+                        if editor.gallery_epoch != epoch {
+                            partial.discard(&editor.artwork);
+                            return false;
+                        }
+                        cx.notify();
+                        editor.offer_gallery(path.clone(), Ok(partial))
+                    })
+                    .unwrap_or(false);
+                let gallery = rest.await;
                 entity
                     .update(cx, |editor, cx| {
                         if editor.gallery_epoch == epoch {
                             editor.pending_galleries.remove(&path);
                             cx.notify();
-                            let wanted = [
-                                &editor.source,
-                                &editor.config.founder.portrait_pack,
-                                &editor.character().portrait_pack,
-                            ]
-                            .contains(&&path)
-                                || editor
-                                    .config
-                                    .officers
-                                    .iter()
-                                    .any(|officer| officer.portrait_pack == path)
-                                || editor
-                                    .saved_officers
-                                    .entries()
-                                    .any(|(_, officer)| officer.portrait_pack == path);
-                            if wanted {
-                                editor.galleries.insert(path, result);
+                            // Replace the partial gallery while it is still in use. Once it
+                            // was released, so were the ids the whole one shares.
+                            if shown && editor.galleries.contains_key(&path) {
+                                editor.galleries.insert(path, Ok(gallery));
                                 return;
                             }
                         }
-                        if let Ok(gallery) = result {
-                            gallery.discard(&editor.artwork);
-                        }
+                        gallery.discard(&editor.artwork);
                     })
                     .ok();
             })
             .detach();
         }
+    }
+
+    /// Keeps a gallery the project or library still uses, or releases its artwork.
+    /// Returns whether it was kept.
+    fn offer_gallery(&mut self, path: Option<PathBuf>, gallery: Result<Gallery, String>) -> bool {
+        let wanted = [
+            &self.source,
+            &self.config.founder.portrait_pack,
+            &self.character().portrait_pack,
+        ]
+        .contains(&&path)
+            || self
+                .config
+                .officers
+                .iter()
+                .any(|officer| officer.portrait_pack == path)
+            || self
+                .saved_officers
+                .entries()
+                .any(|(_, officer)| officer.portrait_pack == path);
+        if wanted {
+            self.galleries.insert(path, gallery);
+            return true;
+        }
+        if let Ok(gallery) = gallery {
+            gallery.discard(&self.artwork);
+        }
+        false
     }
 
     fn pick_game_folder(&mut self, cx: &mut Context<Self>) {
@@ -1630,14 +1742,18 @@ impl Editor {
         };
         self.expanded_loading = true;
         let installation = game.clone();
+        let (opened, packs_open) = async_channel::bounded(1);
         let work = cx.background_executor().spawn(async move {
             let pack = Arc::new(game::open_pack(&path)?);
             anyhow::ensure!(
                 pack.file(MAP_IMAGE, true).is_some(),
                 "190 Expanded’s campaign map image is missing."
             );
-            let map = expanded::catalog(&pack)?;
             let characters = Arc::new(game::open_pack(&character_path)?);
+            // Portraits need only these packs; the rest takes several seconds more.
+            opened.try_send([pack.clone(), characters.clone()]).ok();
+            drop(opened);
+            let map = expanded::catalog(&pack)?;
             let pins = map_portraits::expanded(&game, &pack, &characters, &map);
             let settlement_text = game.settlement_labels([pack.as_ref()]).unwrap_or_default();
             let regions = crate::startpos::region_starts(&pack, &pack).unwrap_or_default();
@@ -1669,22 +1785,49 @@ impl Editor {
             ))
         });
         cx.spawn(async move |entity, cx| {
+            let current = move |editor: &Editor| {
+                editor
+                    .library
+                    .as_ref()
+                    .is_some_and(|lib| Arc::ptr_eq(&lib.game, &installation))
+            };
+            // Closed without a message when the packs could not be read.
+            if let Ok(packs) = packs_open.recv().await {
+                entity
+                    .update(cx, |editor, cx| {
+                        if !current(editor) || editor.expanded_art.is_some() {
+                            return;
+                        }
+                        editor.expanded_art = Some(packs.map(|pack| editor.artwork.register(pack)));
+                        if editor.config.expanded_compat {
+                            editor.refresh_galleries(cx);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }
             let result = work.await;
             entity
                 .update(cx, |editor, cx| {
-                    if !editor
-                        .library
-                        .as_ref()
-                        .is_some_and(|lib| Arc::ptr_eq(&lib.game, &installation))
-                    {
+                    if !current(editor) {
                         return;
                     }
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
-                        Ok((packs, mtu, map, pins, careers, catalog, (settlement_text, regions))) => Ok(ExpandedMap {
+                        Ok((
+                            packs,
+                            mtu,
                             map,
                             pins,
-                            art: packs.map(|pack| editor.artwork.register(pack)),
+                            careers,
+                            catalog,
+                            (settlement_text, regions),
+                        )) => Ok(ExpandedMap {
+                            map,
+                            pins,
+                            art: *editor.expanded_art.get_or_insert_with(|| {
+                                packs.map(|pack| editor.artwork.register(pack))
+                            }),
                             mtu_art: mtu.map(|pack| (editor.artwork.register(pack.clone()), pack)),
                             careers,
                             catalog,
@@ -2255,16 +2398,19 @@ impl Editor {
                             linear_color_stop(rgb(CARD), 1.),
                         ))
                     })
-                    .when_some(self.campaign_map_art().filter(|_| !founder_present), |element, art| {
-                        element.child(
-                            img(art)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .opacity(0.12),
-                        )
-                    })
+                    .when_some(
+                        self.campaign_map_art().filter(|_| !founder_present),
+                        |element, art| {
+                            element.child(
+                                img(art)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .opacity(0.12),
+                            )
+                        },
+                    )
                     .when(founder_present, |element| {
                         let flag = || {
                             icon_banner(primary, secondary, self.config.sect_name.trim())
@@ -2381,9 +2527,7 @@ impl Editor {
                     .text_size(ui_length(TEXT_SMALL))
                     .text_color(rgb(if enabled { JADE } else { MUTED }))
                     .child(if enabled { "On" } else { "Off" })
-                    .child(
-                        switch(enabled),
-                    ),
+                    .child(switch(enabled)),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 change(this, cx);
@@ -2541,9 +2685,7 @@ impl Editor {
                     "You have unsaved changes. Keep editing to save your work.",
                 ))
                 .confirm()
-                .button_props(
-                    dialog_buttons(cx).ok_text("Keep editing"),
-                )
+                .button_props(dialog_buttons(cx).ok_text("Keep editing"))
                 .footer(|ok, _, window, cx| {
                     vec![
                         action_button("discard-and-close", cx)
@@ -2723,9 +2865,7 @@ impl Editor {
                                 ))
                                 .confirm()
                                 .button_props(
-                                    dialog_buttons(cx)
-                                        .ok_text("Proceed")
-                                        .cancel_text("Cancel"),
+                                    dialog_buttons(cx).ok_text("Proceed").cancel_text("Cancel"),
                                 )
                                 .on_ok(move |_, _, cx| {
                                     let _ = editor.update(cx, |this, cx| {
@@ -2852,6 +2992,13 @@ impl Editor {
             .clamp(1., 8.) as u16;
         let tile_width = (grid_width + gap) / f32::from(columns) - gap;
         let tile_height = px((tile_width * 1.05).clamp(116., 170.) + 49. * factor);
+        self.portrait_images_drawn.set(true);
+        let images = self
+            .portrait_images
+            .borrow_mut()
+            .get_or_insert_with(|| visible_images::VisibleImages::new(cx))
+            .clone();
+        images.update(cx, |images, _| images.next_render());
         let portraits = visible
             .iter()
             .enumerate()
@@ -2888,9 +3035,11 @@ impl Editor {
                         format!("{status} · {class}")
                     },
                 );
-                let art = gallery.image(item, None);
-                let hover_art = art.clone();
+                let full = gallery.image(item, None);
+                let art = full.clone().map(|uri| fitted(uri, TILE_PIXELS));
+                let hover_art = full.map(|uri| fitted(uri, HOVER_PIXELS));
                 let hover_label = label.clone();
+                let hover_images = images.clone();
                 control(format!("portrait-{key}"), current)
                     .w_full()
                     .min_w_0()
@@ -2939,6 +3088,7 @@ impl Editor {
                     .tooltip(move |window, cx| {
                         let art = hover_art.clone();
                         let name = hover_label.clone();
+                        let images = hover_images.clone();
                         gpui_component::tooltip::Tooltip::element(move |window, _| {
                             let height =
                                 (window.viewport_size().height * 0.38).clamp(px(170.), px(320.));
@@ -2951,7 +3101,11 @@ impl Editor {
                                         .w(height * 0.72)
                                         .h(height)
                                         .overflow_hidden()
-                                        .child(picture(art.clone(), "◇", ObjectFit::Contain)),
+                                        .child(
+                                            gpui::image_cache(images.clone()).size_full().child(
+                                                picture(art.clone(), "◇", ObjectFit::Contain),
+                                            ),
+                                        ),
                                 )
                                 .child(body(name.clone()).text_color(rgb(PAPER)))
                         })
@@ -2980,45 +3134,47 @@ impl Editor {
             self.results_scroll.clone(),
             cx,
         );
-        let grid = div()
-            .grid()
-            .grid_cols(columns)
-            .gap_2()
-            .children(portraits)
-            .on_children_prepainted(move |tiles, window, cx| {
-                reveal(&tiles, window, cx);
-                let viewport = window.content_mask().bounds;
-                let within = |screens: f32| {
-                    let reach = viewport.size.height * screens;
-                    let near = |bounds: &Bounds<Pixels>| {
-                        bounds.bottom() >= viewport.top() - reach
-                            && bounds.top() <= viewport.bottom() + reach
+        let grid = gpui::image_cache(images).w_full().child(
+            div()
+                .grid()
+                .grid_cols(columns)
+                .gap_2()
+                .children(portraits)
+                .on_children_prepainted(move |tiles, window, cx| {
+                    reveal(&tiles, window, cx);
+                    let viewport = window.content_mask().bounds;
+                    let within = |screens: f32| {
+                        let reach = viewport.size.height * screens;
+                        let near = |bounds: &Bounds<Pixels>| {
+                            bounds.bottom() >= viewport.top() - reach
+                                && bounds.top() <= viewport.bottom() + reach
+                        };
+                        tiles
+                            .iter()
+                            .position(near)
+                            .map(|first| first..tiles.iter().rposition(near).unwrap_or(first) + 1)
                     };
-                    tiles
-                        .iter()
-                        .position(near)
-                        .map(|first| first..tiles.iter().rposition(near).unwrap_or(first) + 1)
-                };
-                // Render tiles within 1.5 screens of the view, but only move that range once
-                // the view comes within half a screen of its edge. Most scroll frames then
-                // need no update and no re-render.
-                let needed = within(0.5);
-                let covered = needed.as_ref().is_none_or(|needed| {
-                    previous_window.start <= needed.start && needed.end <= previous_window.end
-                });
-                if !covered {
-                    let window_range =
-                        within(1.5).unwrap_or_else(|| 0..PORTRAIT_WINDOW.min(tiles.len()));
-                    let editor = editor.clone();
-                    let window_range = window_range.clone();
-                    cx.defer(move |cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.portrait_window = window_range;
-                            cx.notify();
-                        });
+                    // Render tiles within 1.5 screens of the view, but only move that range once
+                    // the view comes within half a screen of its edge. Most scroll frames then
+                    // need no update and no re-render.
+                    let needed = within(0.5);
+                    let covered = needed.as_ref().is_none_or(|needed| {
+                        previous_window.start <= needed.start && needed.end <= previous_window.end
                     });
-                }
-            });
+                    if !covered {
+                        let window_range =
+                            within(1.5).unwrap_or_else(|| 0..PORTRAIT_WINDOW.min(tiles.len()));
+                        let editor = editor.clone();
+                        let window_range = window_range.clone();
+                        cx.defer(move |cx| {
+                            let _ = editor.update(cx, |editor, cx| {
+                                editor.portrait_window = window_range;
+                                cx.notify();
+                            });
+                        });
+                    }
+                }),
+        );
         header
             .child(
                 row_ui()
@@ -4363,11 +4519,7 @@ impl Editor {
                 .title("Save changes?")
                 .child(body(question.clone()))
                 .overlay_closable(false)
-                .button_props(
-                    dialog_buttons(cx)
-                        .ok_text("Save")
-                        .cancel_text("Cancel"),
-                )
+                .button_props(dialog_buttons(cx).ok_text("Save").cancel_text("Cancel"))
                 .footer(move |ok, cancel, window, cx| {
                     let skip = skip.clone();
                     vec![
@@ -4923,11 +5075,16 @@ impl Editor {
         let mut county_counts = HashMap::<&str, usize>::new();
         for region in self.campaign_regions() {
             if region.key.contains("_resource_") {
-                *county_counts.entry(commandery_place(&region.key)).or_default() += 1;
+                *county_counts
+                    .entry(commandery_place(&region.key))
+                    .or_default() += 1;
             }
         }
         let counties = |site: &Settlement| {
-            county_counts.get(commandery_place(&site.key)).copied().unwrap_or_default()
+            county_counts
+                .get(commandery_place(&site.key))
+                .copied()
+                .unwrap_or_default()
         };
         let sites: Vec<_> = self
             .starting_sites()
@@ -5083,7 +5240,8 @@ impl Editor {
                                 .filter(|region| !region.key.contains("_resource_"))
                                 .filter_map(|region| {
                                     let (x, y) = region.position?;
-                                    let d = (i32::from(x) - 389).pow(2) + (i32::from(y) - 193).pow(2);
+                                    let d =
+                                        (i32::from(x) - 389).pow(2) + (i32::from(y) - 193).pow(2);
                                     Some((d, region))
                                 })
                                 .min_by_key(|(d, _)| *d)?
@@ -5103,7 +5261,10 @@ impl Editor {
         let network = site.and_then(|chosen| {
             let place = commandery_place(&chosen.key);
             let at = |(x, y): (u16, u16)| {
-                (f32::from(x) * width / 892., (702.5 - f32::from(y)) * height / 702.5)
+                (
+                    f32::from(x) * width / 892.,
+                    (702.5 - f32::from(y)) * height / 702.5,
+                )
             };
             let members: Vec<_> = self
                 .campaign_regions()
@@ -5167,7 +5328,14 @@ impl Editor {
             if current {
                 continue;
             }
-            map = map.child(self.site_marker(candidate, width, height, false, counties(candidate), cx));
+            map = map.child(self.site_marker(
+                candidate,
+                width,
+                height,
+                false,
+                counties(candidate),
+                cx,
+            ));
         }
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, counties(site), cx));
@@ -5566,8 +5734,13 @@ impl Editor {
     /// Commandery, region or building text for the settlement cards: 190 Expanded's own
     /// when it is the campaign, then the base game's.
     fn settlement_text(&self, key: &str) -> Option<&str> {
-        let expanded = self.active_expanded().map(|expanded| &expanded.settlement_text);
-        let base = self.library.as_ref().map(|library| &library.settlement_text);
+        let expanded = self
+            .active_expanded()
+            .map(|expanded| &expanded.settlement_text);
+        let base = self
+            .library
+            .as_ref()
+            .map(|library| &library.settlement_text);
         [expanded, base]
             .into_iter()
             .flatten()
@@ -5589,7 +5762,10 @@ impl Editor {
     fn campaign_regions(&self) -> &[crate::startpos::RegionStart] {
         match self.active_expanded() {
             Some(expanded) => &expanded.regions,
-            None => self.library.as_ref().map_or(&[], |library| &library.regions),
+            None => self
+                .library
+                .as_ref()
+                .map_or(&[], |library| &library.regions),
         }
     }
 
@@ -5647,7 +5823,13 @@ impl Editor {
             .settlement_text(&format!("regions_onscreen_{key}"))
             .unwrap_or(name)
             .to_owned();
-        self.region_card(key, &name, None, self.holder_name(owner), (reason.to_owned(), false))
+        self.region_card(
+            key,
+            &name,
+            None,
+            self.holder_name(owner),
+            (reason.to_owned(), false),
+        )
     }
 
     /// A settlement's card: its commandery, kind, level, its commandery's size and members,
@@ -5676,7 +5858,10 @@ impl Editor {
             .iter()
             .filter(|region| commandery_place(&region.key) == place)
             .collect();
-        let counties = members.iter().filter(|region| region.key.contains("_resource_")).count();
+        let counties = members
+            .iter()
+            .filter(|region| region.key.contains("_resource_"))
+            .count();
         let neighbours: Vec<_> = members
             .iter()
             .filter(|region| region.key != key)
@@ -5688,7 +5873,12 @@ impl Editor {
         let mut lines = Vec::new();
         lines.push((
             "Type",
-            if county { "County" } else { "City · commandery seat" }.to_owned(),
+            if county {
+                "County"
+            } else {
+                "City · commandery seat"
+            }
+            .to_owned(),
         ));
         if let Some(building) = building {
             let name = self.settlement_text(&format!("building_culture_variants_name_{building}"));
@@ -5708,7 +5898,11 @@ impl Editor {
                 "Commandery size",
                 format!(
                     "{}{counties} {}",
-                    if members.len() > counties { "1 city, " } else { "" },
+                    if members.len() > counties {
+                        "1 city, "
+                    } else {
+                        ""
+                    },
                     if counties == 1 { "county" } else { "counties" }
                 ),
             ));
@@ -5734,7 +5928,10 @@ impl Editor {
         province_keys(region)
             .iter()
             .find_map(|key| self.settlement_text(&format!("provinces_onscreen_{key}")))
-            .map_or_else(|| crate::portraits::words(commandery_place(region)), str::to_owned)
+            .map_or_else(
+                || crate::portraits::words(commandery_place(region)),
+                str::to_owned,
+            )
     }
 
     fn faction_card(&self, pin: &map_portraits::WarlordPin) -> hover_card::MapCard {
@@ -5743,7 +5940,10 @@ impl Editor {
             .iter()
             .filter(|region| region.owner.as_deref() == Some(pin.key.as_str()))
             .collect();
-        let counties = held.iter().filter(|region| region.key.contains("_resource_")).count();
+        let counties = held
+            .iter()
+            .filter(|region| region.key.contains("_resource_"))
+            .count();
         let cities = held.len() - counties;
         let mut commanderies: Vec<_> = held
             .iter()
@@ -5754,7 +5954,8 @@ impl Editor {
         let title = self
             .settlement_text(&format!("factions_screen_name_{}", pin.key))
             .map_or_else(|| pin.faction_name.clone(), str::to_owned);
-        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let mut lines = Vec::new();
         if pin.label != title {
             lines.push(("Leader", pin.label.clone()));
@@ -5768,10 +5969,15 @@ impl Editor {
         if !held.is_empty() {
             lines.push((
                 "Territory",
-                format!("{}, {}", plural(cities, "city", "cities"), plural(counties, "county", "counties")),
+                format!(
+                    "{}, {}",
+                    plural(cities, "city", "cities"),
+                    plural(counties, "county", "counties")
+                ),
             ));
         }
-        let lands = (!commanderies.is_empty()).then(|| format!("Holds {}", commanderies.join(", ")));
+        let lands =
+            (!commanderies.is_empty()).then(|| format!("Holds {}", commanderies.join(", ")));
         hover_card::MapCard {
             title,
             lines,
@@ -5859,7 +6065,9 @@ impl Editor {
                 .border(self.map_px(2.))
                 .border_color(rgb(primary))
                 .bg(rgb(INK))
-                .child(icon_banner(primary, secondary, &initials(&self.config.sect_name)).size_full())
+                .child(
+                    icon_banner(primary, secondary, &initials(&self.config.sect_name)).size_full(),
+                )
         } else if city {
             let tone = site_colour(site);
             let tile = div()
@@ -5872,7 +6080,9 @@ impl Editor {
                 .border_color(rgb(tone))
                 .bg(rgb(INK))
                 .shadow_sm()
-                .group_hover("site-marker", |style| style.bg(rgb(tone)).border_color(rgb(PAPER)))
+                .group_hover("site-marker", |style| {
+                    style.bg(rgb(tone)).border_color(rgb(PAPER))
+                })
                 .child(
                     svg()
                         .path("icons/settlement.svg")
@@ -6299,6 +6509,10 @@ impl Render for Editor {
             .filter(|_| self.in_character_editor())
             .map(|(kind, _)| self.popup_view(kind, window, cx));
         let busy = self.busy_overlay(cx);
+        // Closing the portrait picker releases its images.
+        if !self.portrait_images_drawn.replace(false) {
+            self.portrait_images.get_mut().take();
+        }
         row_ui()
             .tab_group()
             .relative()
@@ -6627,7 +6841,10 @@ fn icon_banner(primary: u32, secondary: u32, name: &str) -> gpui::Canvas<()> {
             }
             window.paint_quad(
                 gpui::fill(
-                    Bounds::new(at(cx - pole_half, top - pole / 2.), size(px(pole_half * 2.), px(pole))),
+                    Bounds::new(
+                        at(cx - pole_half, top - pole / 2.),
+                        size(px(pole_half * 2.), px(pole)),
+                    ),
                     rgb(ICON_BRONZE),
                 )
                 .corner_radii(px(pole / 2.)),
@@ -6635,7 +6852,10 @@ fn icon_banner(primary: u32, secondary: u32, name: &str) -> gpui::Canvas<()> {
             for x in [cx - pole_half, cx + pole_half] {
                 window.paint_quad(
                     gpui::fill(
-                        Bounds::new(at(x - finial, top - finial), size(px(finial * 2.), px(finial * 2.))),
+                        Bounds::new(
+                            at(x - finial, top - finial),
+                            size(px(finial * 2.), px(finial * 2.)),
+                        ),
                         rgb(ICON_FINIAL),
                     )
                     .corner_radii(px(finial)),
@@ -6692,6 +6912,35 @@ fn unit_card_image(bytes: Vec<u8>) -> Vec<u8> {
 
 /// An image without its transparent margins, cut to `aspect` (width over height) when
 /// given: a taller image loses its bottom, a wider one its sides.
+/// Asks for an image scaled down to fit a square of the given pixels: `?fit=384`.
+const FIT_SUFFIX: &str = "?fit=";
+/// Device pixels for a portrait tile: its art is at most 170 points tall on a 2x display.
+const TILE_PIXELS: u32 = 384;
+/// Device pixels for a portrait's hover card, at most 320 points tall.
+const HOVER_PIXELS: u32 = 640;
+
+fn fitted(uri: String, pixels: u32) -> String {
+    format!("{uri}{FIT_SUFFIX}{pixels}")
+}
+
+/// A smaller copy of an image for a thumbnail. gpui keeps each image at its full size.
+fn fitted_image(bytes: Vec<u8>, size: u32) -> Vec<u8> {
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return bytes;
+    };
+    if image.width().max(image.height()) <= size {
+        return bytes;
+    }
+    let mut output = std::io::Cursor::new(Vec::new());
+    match image
+        .resize(size, size, image::imageops::FilterType::Triangle)
+        .write_to(&mut output, image::ImageFormat::Png)
+    {
+        Ok(()) => output.into_inner(),
+        Err(_) => bytes,
+    }
+}
+
 fn trimmed_image(bytes: Vec<u8>, aspect: Option<f32>) -> Vec<u8> {
     let Ok(image) = image::load_from_memory(&bytes) else {
         return bytes;
@@ -6887,7 +7136,9 @@ fn map_legend(expanded: bool, start: u32) -> Div {
                     .child(caption("Unavailable")),
             )
         })
-        .when(!expanded, |list| list.child(legend(CINNABAR, "Guangxin · Han capital")))
+        .when(!expanded, |list| {
+            list.child(legend(CINNABAR, "Guangxin · Han capital"))
+        })
         .child(legend(start, "Your start"))
         .child(icon("icons/settlement.svg", 11., "City"))
         .child(icon("icons/county.svg", 9., "County"))
@@ -7035,8 +7286,9 @@ fn action_button(id: impl Into<gpui::ElementId>, cx: &App) -> Button {
 
 /// Dialog buttons whose Cancel matches the app's secondary buttons.
 fn dialog_buttons(cx: &App) -> gpui_component::dialog::DialogButtonProps {
-    gpui_component::dialog::DialogButtonProps::default()
-        .cancel_variant(gpui_component::button::ButtonVariant::Custom(secondary_button(cx)))
+    gpui_component::dialog::DialogButtonProps::default().cancel_variant(
+        gpui_component::button::ButtonVariant::Custom(secondary_button(cx)),
+    )
 }
 
 fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> Stateful<Div> {
@@ -7162,14 +7414,23 @@ mod tests {
         assert_eq!(commandery_place("3k_main_xihe_capital"), "xihe");
         assert_eq!(commandery_place("3k_main_xihe_resource_1"), "xihe");
         assert_eq!(commandery_place("3k_dlc06_hedong_resource_2"), "hedong");
-        assert_eq!(commandery_place("3k_main_yizhou_island_capital"), "yizhou_island");
+        assert_eq!(
+            commandery_place("3k_main_yizhou_island_capital"),
+            "yizhou_island"
+        );
         assert_eq!(commandery_place("ironic_region_lelang_capital"), "lelang");
-        assert_eq!(province_keys("3k_main_xihe_capital")[0], "3k_main_province_xihe");
+        assert_eq!(
+            province_keys("3k_main_xihe_capital")[0],
+            "3k_main_province_xihe"
+        );
         assert!(
             province_keys("3k_dlc06_hedong_resource_2")
                 .contains(&"3k_main_province_hedong".to_owned())
         );
-        assert_eq!(province_keys("ironic_region_lelang_capital")[0], "ironic_province_lelang");
+        assert_eq!(
+            province_keys("ironic_region_lelang_capital")[0],
+            "ironic_province_lelang"
+        );
         assert_eq!(building_level("3k_city_10"), Some(10));
         assert_eq!(building_level("3k_resource_wood_fish_1"), Some(1));
         assert_eq!(initials("Jade Crane  society"), "J C S");

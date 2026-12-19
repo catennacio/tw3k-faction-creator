@@ -1089,7 +1089,10 @@ mod tests {
         config.trom_compat = false;
         config.expanded_compat = true;
         assert_eq!(config.filename(), "!!!tw3k_fc_jade_crane_society_190e.pack");
-        assert_eq!(config.project_filename(), "tw3k_fc_jade_crane_society_190e.json");
+        assert_eq!(
+            config.project_filename(),
+            "tw3k_fc_jade_crane_society_190e.json"
+        );
     }
 
     #[test]

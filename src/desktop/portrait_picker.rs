@@ -58,7 +58,8 @@ impl PortraitFilters {
 pub(super) struct Gallery {
     pub rows: Vec<Portrait>,
     pub groups: Vec<Vec<usize>>,
-    pub previews: HashMap<String, Preview>,
+    /// What each portrait shows. The sampled pixels used to build the gallery are not kept.
+    pub previews: HashMap<String, Shown>,
     workshop_id: Option<usize>,
     composed_id: Option<usize>,
 }
@@ -69,6 +70,18 @@ enum PreviewKind {
     FaceLayer,
     UnitCard,
     Headshot,
+}
+
+/// The artwork a gallery tile uses: a [`Preview`] without its sampled pixels.
+pub(super) struct Shown {
+    kind: PreviewKind,
+    // Read by the portrait audits.
+    #[cfg_attr(not(test), allow(dead_code))]
+    source: Layer,
+    #[cfg_attr(not(test), allow(dead_code))]
+    digest: [u8; 32],
+    #[cfg_attr(not(test), allow(dead_code))]
+    layers: Option<PortraitLayers>,
 }
 
 #[derive(Clone)]
@@ -351,11 +364,52 @@ fn dressed(
 }
 
 impl Gallery {
+    #[cfg(test)]
     pub fn new(
         rows: Vec<Portrait>,
         packs: &[(usize, Arc<Pack>)],
         workshop_id: Option<usize>,
         artwork: &Artwork,
+    ) -> Self {
+        Self::build(rows, packs, workshop_id, artwork, None, None)
+    }
+
+    /// A gallery with artwork for only the portraits `keys` name: the characters a project
+    /// and the library already use. It takes milliseconds, where the whole gallery takes
+    /// seconds, so their portraits show while [`Gallery::complete_from`] builds the rest.
+    pub fn partial(
+        rows: Vec<Portrait>,
+        packs: &[(usize, Arc<Pack>)],
+        workshop_id: Option<usize>,
+        artwork: &Artwork,
+        keys: &[String],
+    ) -> Self {
+        Self::build(rows, packs, workshop_id, artwork, Some(keys), None)
+    }
+
+    /// The whole gallery that `partial` began. Its portraits keep their image addresses,
+    /// so those already on screen are not loaded again.
+    pub fn complete_from(
+        (workshop_id, composed_id): (Option<usize>, Option<usize>),
+        rows: Vec<Portrait>,
+        packs: &[(usize, Arc<Pack>)],
+        artwork: &Artwork,
+    ) -> Self {
+        Self::build(rows, packs, workshop_id, artwork, None, composed_id)
+    }
+
+    /// The Workshop pack and composed portrait ids, for [`Gallery::complete_from`].
+    pub fn artwork_ids(&self) -> (Option<usize>, Option<usize>) {
+        (self.workshop_id, self.composed_id)
+    }
+
+    fn build(
+        rows: Vec<Portrait>,
+        packs: &[(usize, Arc<Pack>)],
+        workshop_id: Option<usize>,
+        artwork: &Artwork,
+        only: Option<&[String]>,
+        composed_id: Option<usize>,
     ) -> Self {
         let mut cache = PreviewCache::new();
         let mut previews = HashMap::new();
@@ -389,6 +443,9 @@ impl Gallery {
                 .push(game::field(&row, "image").to_owned());
         }
         for (index, row) in rows.iter().enumerate() {
+            if only.is_some_and(|keys| !keys.iter().any(|key| row.matches_key(key))) {
+                continue;
+            }
             let mut preview = row.standalone_path().and_then(|path| {
                 candidate(packs, &mut cache, workshop_id, path).map(|(_, artwork)| artwork)
             });
@@ -466,11 +523,27 @@ impl Gallery {
             .map(|(key, pic)| (key.clone(), (pic.source.clone(), pic.layers.clone())))
             .collect::<HashMap<_, _>>();
         let composed_id = (!portraits.is_empty()).then(|| {
-            artwork.register_portraits(ComposedAssets {
-                packs: packs.to_vec(),
-                portraits,
-            })
+            artwork.register_portraits(
+                composed_id,
+                ComposedAssets {
+                    packs: packs.to_vec(),
+                    portraits,
+                },
+            )
         });
+        // Drop the sampled pixels: thousands of 144-pixel samples would otherwise stay resident.
+        let previews = previews
+            .into_iter()
+            .map(|(key, pic)| {
+                let shown = Shown {
+                    kind: pic.kind,
+                    source: pic.source,
+                    digest: pic.digest,
+                    layers: pic.layers,
+                };
+                (key, shown)
+            })
+            .collect();
         Self {
             rows,
             groups,

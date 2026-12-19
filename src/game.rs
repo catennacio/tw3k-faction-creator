@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use rpfm_lib::{
     files::{
-        Container, DecodeableExtraData, EncodeableExtraData, FileType, RFile, RFileDecoded, db::DB,
-        loc::Loc, pack::Pack, table::DecodedData,
+        Container, Decodeable, DecodeableExtraData, EncodeableExtraData, FileType, RFile,
+        RFileDecoded, db::DB, loc::Loc, pack::Pack, table::DecodedData,
     },
     games::{
         GameInfo,
@@ -135,7 +135,7 @@ fn steam_roots() -> Vec<PathBuf> {
 /// on macOS live inside a CrossOver or Wine prefix, or in another Steam library.
 pub fn resolve_pack_path(path: &Path) -> PathBuf {
     if path.is_file() {
-        return path.to_owned();
+        return real_path(path);
     }
     let text = path.to_string_lossy().replace('\\', "/");
     let bytes = text.as_bytes();
@@ -149,7 +149,7 @@ pub fn resolve_pack_path(path: &Path) -> PathBuf {
             ] {
                 let candidate = root.join(rest);
                 if candidate.is_file() {
-                    return candidate;
+                    return real_path(&candidate);
                 }
             }
         }
@@ -160,9 +160,20 @@ pub fn resolve_pack_path(path: &Path) -> PathBuf {
         for root in steam_roots() {
             let candidate = root.join("steamapps").join(relative);
             if candidate.is_file() {
-                return candidate;
+                return real_path(&candidate);
             }
         }
+    }
+    path.to_owned()
+}
+
+/// One spelling for each file on disk. A Wine prefix reaches its C: drive through both
+/// `dosdevices/c:` and `drive_c`, and two spellings of one pack would be read twice.
+/// Windows keeps the path as given: canonical paths there carry a `\\?\` prefix.
+pub fn real_path(path: &Path) -> PathBuf {
+    #[cfg(not(windows))]
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
     }
     path.to_owned()
 }
@@ -330,12 +341,16 @@ pub fn workshop_packs() -> Vec<PathBuf> {
             .join("content")
             .join(STEAM_APP.to_string());
         for folder in read_dir(&content).filter(|path| path.is_dir()) {
-            files.extend(read_dir(&folder).filter(|path| {
-                path.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pack"))
-            }));
+            files.extend(
+                read_dir(&folder)
+                    .filter(|path| {
+                        path.is_file()
+                            && path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("pack"))
+                    })
+                    .map(|path| real_path(&path)),
+            );
         }
     }
     let mut files: Vec<_> = files.into_iter().collect();
@@ -397,14 +412,17 @@ impl Game {
                 "building_culture_variants_name_",
                 "factions_screen_name_",
             ]
-                .iter()
-                .any(|prefix| k.starts_with(prefix))
+            .iter()
+            .any(|prefix| k.starts_with(prefix))
         };
         let english = open_pack(&self.local_en)?;
         let mut loc = localization(&english, "text/db/provinces__.loc")?;
         loc.extend(localization(&english, "text/db/regions__.loc")?);
         loc.extend(localization(&english, "text/db/factions__.loc")?);
-        loc.extend(localization(&english, "text/db/building_culture_variants__.loc")?);
+        loc.extend(localization(
+            &english,
+            "text/db/building_culture_variants__.loc",
+        )?);
         loc.retain(|k, _| wanted(k));
         for pack in packs {
             let mut paths = pack
@@ -414,7 +432,11 @@ impl Game {
                 .collect::<Vec<_>>();
             paths.sort();
             for path in paths {
-                loc.extend(localization(pack, path)?.into_iter().filter(|(k, _)| wanted(k)));
+                loc.extend(
+                    localization(pack, path)?
+                        .into_iter()
+                        .filter(|(k, _)| wanted(k)),
+                );
             }
         }
         Ok(loc)
@@ -427,7 +449,7 @@ impl Game {
     /// Like [`Game::open`], reporting each step as it starts.
     pub fn open_with(path: &Path, report: &dyn Fn(String)) -> Result<Self> {
         report("Reading the game files".into());
-        let pack = Pack::read_and_merge_ca_packs(info(), path)
+        let pack = read_ca_packs(path)
             .with_context(|| format!("Read the Three Kingdoms game files in {}", path.display()))?;
         let local_en = path.join("data/local_en.pack");
         report("Reading the game's text".into());
@@ -469,6 +491,72 @@ impl Game {
             })
             .collect()
     }
+}
+
+/// The game's own packs merged into one, as `Pack::read_and_merge_ca_packs` reads them.
+/// rpfm's merge copies every file entry and keeps the source packs until it finishes,
+/// briefly doubling the ~300,000-entry index. This moves the entries instead.
+fn read_ca_packs(game_path: &Path) -> Result<Pack> {
+    let game = info();
+    let paths = game.ca_packs_paths(game_path)?;
+    anyhow::ensure!(!paths.is_empty(), "No game packs found");
+    let read = |path: &PathBuf| -> Result<Pack> {
+        let file = fs::File::open(path).with_context(|| format!("Open {}", path.display()))?;
+        let timestamp = rpfm_lib::utils::last_modified_time_from_file(&file)?;
+        let disk_path = path.to_string_lossy().replace('\\', "/");
+        let mut extra = DecodeableExtraData::default();
+        extra.set_lazy_load(true);
+        extra.set_game_info(Some(game));
+        extra.set_disk_file_path(Some(&disk_path));
+        extra.set_timestamp(timestamp);
+        // Only the merged pack needs a path cache.
+        extra.set_skip_path_cache_generation(true);
+        Ok(Pack::decode(
+            &mut std::io::BufReader::new(file),
+            &Some(extra),
+        )?)
+    };
+    let mut packs = std::thread::scope(|scope| {
+        let readers: Vec<_> = paths
+            .iter()
+            .map(|path| scope.spawn(move || read(path)))
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| {
+                reader
+                    .join()
+                    .map_err(|_| anyhow!("A pack reader panicked"))?
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    // Same precedence as rpfm: a later pack type wins, and within a type the earlier path.
+    packs.sort_by(|a, b| {
+        a.pfh_file_type()
+            .cmp(&b.pfh_file_type())
+            .then_with(|| b.disk_file_path().cmp(a.disk_file_path()))
+    });
+    packs.retain(|pack| pack.pfh_file_type() != PFHFileType::Mod);
+    let names: Vec<String> = packs.iter().map(|pack| pack.disk_file_name()).collect();
+    let mut dependencies = Vec::new();
+    for pack in &packs {
+        for dependency in pack.dependencies() {
+            if !names.contains(&dependency.1) && !dependencies.contains(dependency) {
+                dependencies.push(dependency.clone());
+            }
+        }
+    }
+    let mut merged = Pack::default();
+    for mut pack in packs {
+        let files = std::mem::take(pack.files_mut());
+        drop(pack);
+        merged.files_mut().extend(files);
+    }
+    merged.set_dependencies(dependencies);
+    merged.set_pfh_file_type(PFHFileType::Release);
+    merged.set_pfh_version(game.pfh_version_by_file_type(PFHFileType::Release));
+    merged.paths_cache_generate();
+    Ok(merged)
 }
 
 pub fn open_pack(path: &Path) -> Result<Pack> {
@@ -740,6 +828,24 @@ pub fn set(row: &mut Row, key: &str, value: impl Into<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_packs_merge_like_rpfm() -> Result<()> {
+        let Some(path) = discover_game() else {
+            eprintln!("Three Kingdoms is not installed; skipping");
+            return Ok(());
+        };
+        let ours = read_ca_packs(&path)?;
+        let theirs = Pack::read_and_merge_ca_packs(info(), &path)?;
+        assert_eq!(ours.files().len(), theirs.files().len());
+        for (key, file) in theirs.files() {
+            assert!(ours.files().get(key) == Some(file), "{key} differs");
+        }
+        assert_eq!(ours.paths(), theirs.paths());
+        assert_eq!(ours.dependencies(), theirs.dependencies());
+        assert_eq!(ours.pfh_version(), theirs.pfh_version());
+        Ok(())
+    }
 
     #[test]
     fn exported_faction_packs_are_not_read_as_mods() {

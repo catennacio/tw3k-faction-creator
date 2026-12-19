@@ -63,7 +63,12 @@ pub(crate) fn region_starts(
     let factions: std::collections::HashMap<_, _> = world
         .find(&world.root, "FACTION")
         .into_iter()
-        .filter_map(|f| Some((world.id(f.fields().first()?).ok()?, world.text(f.fields().get(1)?)?)))
+        .filter_map(|f| {
+            Some((
+                world.id(f.fields().first()?).ok()?,
+                world.text(f.fields().get(1)?)?,
+            ))
+        })
         .collect();
     Ok(world
         .find(&world.root, "REGION")
@@ -844,8 +849,8 @@ mod tests {
     #[test]
     #[ignore = "requires the installed game"]
     fn every_start_has_a_settlement_building_in_the_template() {
-        let game = game::Game::open(&game::discover_game().expect("Three Kingdoms installation"))
-            .unwrap();
+        let game =
+            game::Game::open(&game::discover_game().expect("Three Kingdoms installation")).unwrap();
         let regions = super::region_starts(&game::template().unwrap(), &game.pack).unwrap();
         let cao_cao = regions
             .iter()
@@ -928,4 +933,3 @@ mod tests {
         Ok(())
     }
 }
-

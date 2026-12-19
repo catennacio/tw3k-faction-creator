@@ -1,4 +1,3 @@
-use super::{CourtView, Page};
 use super::catalog::{Choice, choose, filter_menu};
 use super::historical_cards::HistoricalEntry;
 use super::officer_card::CardOpens;
@@ -9,6 +8,7 @@ use super::{
     Entity, GOLD, Gender, Input, InputEvent, InputState, PAPER, SharedString, Stateful, Window,
     body, caption, col, control, name_generator, notice, panel, px, rgb, row_ui,
 };
+use super::{CourtView, Page};
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
     config::{
@@ -1112,32 +1112,38 @@ impl Editor {
                 .into_iter()
                 .map(|(index, o)| {
                     let buttons = vec![
-                        super::action_button(SharedString::from(format!("promote-officer-{index}")), cx)
-                            .small()
-                            .compact()
-                            .label("Make founder")
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(officer) = s.config.officers.get(index).cloned() {
-                                    s.promote_officer(officer, Some(index), cx);
-                                }
-                            }))
-                            .into_any_element(),
-                        super::action_button(SharedString::from(format!("remove-officer-{index}")), cx)
-                            .small()
-                            .compact()
-                            .label("Remove")
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.config.officers.remove(index);
-                                crate::relationships::remove_officer(
-                                    &mut s.config.relationships,
-                                    index,
-                                );
-                                s.relationship_editor.clear_selection();
-                                s.edited(cx);
-                            }))
-                            .into_any_element(),
+                        super::action_button(
+                            SharedString::from(format!("promote-officer-{index}")),
+                            cx,
+                        )
+                        .small()
+                        .compact()
+                        .label("Make founder")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(officer) = s.config.officers.get(index).cloned() {
+                                s.promote_officer(officer, Some(index), cx);
+                            }
+                        }))
+                        .into_any_element(),
+                        super::action_button(
+                            SharedString::from(format!("remove-officer-{index}")),
+                            cx,
+                        )
+                        .small()
+                        .compact()
+                        .label("Remove")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.config.officers.remove(index);
+                            crate::relationships::remove_officer(
+                                &mut s.config.relationships,
+                                index,
+                            );
+                            s.relationship_editor.clear_selection();
+                            s.edited(cx);
+                        }))
+                        .into_any_element(),
                     ];
                     self.roster_card(
                         &format!("officer-{index}"),

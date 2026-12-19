@@ -169,10 +169,7 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
                 }
                 if deferred > 0 {
                     assert!(
-                        rules.contains(&format!(
-                            "[\"{}\"] = {{ unspent = {balance}",
-                            mode.key()
-                        )),
+                        rules.contains(&format!("[\"{}\"] = {{ unspent = {balance}", mode.key())),
                         "missing plan for {trom} {expanded} {key} {mode:?}"
                     );
                 }

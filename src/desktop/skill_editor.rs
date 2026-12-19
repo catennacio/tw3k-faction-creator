@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-
 use super::*;
 use crate::{config::SkillTree, game::skills::SkillCatalog, startpos::Mode};
 
@@ -183,9 +182,9 @@ impl Editor {
             // with each other, and the boxes take only the height they need.
             let tree_panel = |title: String, caption_text: String, board: AnyElement, button| {
                 panel()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
                     .child(
                         col()
                             .gap_1()
@@ -210,7 +209,7 @@ impl Editor {
                     cx.notify();
                 }));
             let apply = Button::new("use-template")
-                    .primary()
+                .primary()
                 .label("Use this tree")
                 .on_click(cx.listener(move |s, _, _, cx| {
                     let Some(key) = s.skill_template_preview.take() else {

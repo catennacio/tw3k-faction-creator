@@ -167,7 +167,9 @@ impl Editor {
             .py_4()
             .px_3()
             .when(founder, |card| {
-                card.border_3().border_color(rgb(GOLD)).bg(rgb(super::SELECTED_FILL))
+                card.border_3()
+                    .border_color(rgb(GOLD))
+                    .bg(rgb(super::SELECTED_FILL))
             })
             .when_some(opens, |card, open| {
                 card.cursor_pointer()
@@ -200,7 +202,11 @@ impl Editor {
                                         .max_w_full()
                                         .text_size(ui_length(super::TEXT_NAME))
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                        .text_color(rgb(if o.legendary { super::LEGENDARY_GOLD } else { PAPER }))
+                                        .text_color(rgb(if o.legendary {
+                                            super::LEGENDARY_GOLD
+                                        } else {
+                                            PAPER
+                                        }))
                                         .truncate(),
                                 )
                                 .when(!o.title.is_empty(), |row| {

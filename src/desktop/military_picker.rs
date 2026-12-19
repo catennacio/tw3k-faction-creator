@@ -435,7 +435,7 @@ impl Editor {
                     .flex_wrap()
                     .child(
                         Button::new("add-unit-to-retinue")
-                    .primary()
+                            .primary()
                             .small()
                             .disabled(full)
                             .label(if full {

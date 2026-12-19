@@ -10,8 +10,8 @@ use gpui::prelude::*;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use super::{
-    Context, CourtView, Div, Editor, GOLD, Gender, SharedString, Stateful, body, caption,
-    col, name_generator, officer_library::OfficerSort, panel, px, rgb, row_ui, ui_length,
+    Context, CourtView, Div, Editor, GOLD, Gender, SharedString, Stateful, body, caption, col,
+    name_generator, officer_library::OfficerSort, panel, px, rgb, row_ui, ui_length,
 };
 use crate::{
     config::{MAX_OFFICERS, Officer, WarlordFamily},

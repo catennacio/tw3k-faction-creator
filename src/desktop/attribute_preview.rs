@@ -60,7 +60,6 @@ pub(super) fn item_badge(
 
 /// The game's gold for legendary characters' names.
 
-
 /// Height of the "ATTRIBUTES" and "TRAITS:" title rows, so they line up side by side.
 const TITLE_HEIGHT: f32 = 24.;
 
@@ -269,7 +268,11 @@ impl Editor {
                             .child(self.heading_in(
                                 name.to_uppercase(),
                                 28.,
-                                if legendary { super::LEGENDARY_GOLD } else { PAPER },
+                                if legendary {
+                                    super::LEGENDARY_GOLD
+                                } else {
+                                    PAPER
+                                },
                             ))
                             .child(
                                 control("edit-details", false)
