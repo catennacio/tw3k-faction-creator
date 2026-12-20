@@ -90,6 +90,10 @@ pub(crate) struct Ability {
     /// The unit size its damage figures are scaled for, as the game scales ability damage
     /// by the player's unit size setting; `None` when no figure was scaled.
     pub damage_scaled_for: Option<&'static str>,
+    /// The damage it deals to the character using it, such as "133 damage every 1s", when
+    /// it lands on its own user. Some mods give passive auras like this, which wear the
+    /// character down for the whole battle.
+    pub hurts_self: Option<String>,
 }
 
 impl Ability {
@@ -925,12 +929,13 @@ impl Game {
             let lines = effects
                 .entry((field(&row, "character_skill_key").to_owned(), level))
                 .or_default();
+            // Two abilities can share a name, as Anguished Payback's do; each keeps its line.
+            let ability = enables.get(effect).cloned();
             if !lines
                 .iter()
-                .any(|line| line.label == label && line.scope == scope)
+                .any(|line| line.label == label && line.scope == scope && line.ability == ability)
             {
                 let (icon, priority) = icons.get(effect).cloned().unwrap_or((None, 0));
-                let ability = enables.get(effect).cloned();
                 // As in the game, an ability line shows the ability's own icon.
                 let icon = ability
                     .as_ref()
@@ -1460,6 +1465,13 @@ impl Game {
             if affects_enemies {
                 affects.push("Enemies");
             }
+            let hurts_self = order
+                .iter()
+                .filter_map(|(_, phase)| phase_rows.get(phase))
+                .find_map(|phase| self_damage(special, phase));
+            if let Some(damage) = &hurts_self {
+                add(&mut behaviours, format!("Hurts its own user: {damage}"));
+            }
             let duration = special
                 .and_then(|s| s["active_time"].as_f64())
                 .filter(|t| *t > 0.)
@@ -1539,11 +1551,46 @@ impl Game {
                     behaviours,
                     stages,
                     damage_scaled_for,
+                    hurts_self,
                 },
             );
         }
         Ok(abilities)
     }
+}
+
+/// The damage an ability phase deals to the ability's own user, when it reaches them: an
+/// ability that affects its user, and whose damage lands either on allies around them or,
+/// with no area and nothing else to aim at, on the user alone.
+fn self_damage(special: Option<&Row>, phase: &Row) -> Option<String> {
+    let special = special?;
+    let flag = |row: &Row, column: &str| {
+        row.get(column).and_then(serde_json::Value::as_bool) == Some(true)
+    };
+    let number = |row: &Row, column: &str| row.get(column).and_then(serde_json::Value::as_f64);
+    if !flag(special, "affect_self") {
+        return None;
+    }
+    let damage = phase
+        .get("damage_amount")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|n| *n > 0)?;
+    let only_self = number(special, "effect_range").is_none_or(|r| r <= 0.)
+        && ["target_friends", "target_enemies", "target_ground"]
+            .iter()
+            .all(|column| !flag(special, column));
+    // An area that reaches no friendly unit, such as Wang Yi's, leaves its user out too.
+    let friendly = special
+        .get("num_effected_friendly_units")
+        .and_then(serde_json::Value::as_i64);
+    if !(only_self || (flag(phase, "affects_allies") && friendly != Some(0))) {
+        return None;
+    }
+    let every = number(phase, "hp_change_frequency")
+        .filter(|t| *t > 0.)
+        .map(|t| format!(" every {t}s"))
+        .unwrap_or_default();
+    Some(format!("{damage} damage{every}"))
 }
 
 /// A battle attribute an ability grants, in plain words.
@@ -1614,6 +1661,17 @@ impl SkillCatalog {
                 allowed.is_none_or(|allowed| allowed.contains(ability))
                     && self.weapon_plays(ability, table)
             })
+    }
+
+    /// The damage the battle abilities `skill` gives its character deal to that character,
+    /// such as "133 damage every 1s", at any level.
+    pub fn hurts_self(&self, skill: &str) -> Option<&str> {
+        self.effects
+            .range((skill.to_owned(), i64::MIN)..=(skill.to_owned(), i64::MAX))
+            .flat_map(|(_, lines)| lines)
+            .filter(|line| line.scope_key == "character_to_character_own")
+            .filter_map(|line| self.abilities.get(line.ability.as_deref()?))
+            .find_map(|ability| ability.hurts_self.as_deref())
     }
 
     /// Whether a character animated by `table` can play `ability`'s wind-up, mounted or on
@@ -2108,5 +2166,100 @@ pub(crate) mod tests {
                 assert!(result.is_ok(), "{slot} {mode:?}");
             }
         }
+    }
+
+    #[test]
+    fn self_damage_needs_damage_landing_on_the_user() {
+        // A mod's Sima Shi aura: passive, on its user alone, 133 damage every second.
+        let sima_shi = row(json!({
+            "affect_self": true, "effect_range": 0.0,
+            "target_self": false, "target_friends": false, "target_enemies": false,
+        }));
+        let drain = row(json!({
+            "damage_amount": 133, "hp_change_frequency": 1.0,
+            "affects_allies": false, "affects_enemies": true,
+        }));
+        assert_eq!(
+            self_damage(Some(&sima_shi), &drain).as_deref(),
+            Some("133 damage every 1s")
+        );
+        // An area attack aimed at enemies leaves its user alone.
+        let strike = row(json!({
+            "affect_self": true, "effect_range": 20.0, "target_enemies": true,
+        }));
+        assert_eq!(self_damage(Some(&strike), &drain), None);
+        // An aura over allies in range hits its user too.
+        let aura = row(json!({"affect_self": true, "effect_range": 50.0}));
+        let burn = row(json!({"damage_amount": 20, "affects_allies": true}));
+        assert_eq!(
+            self_damage(Some(&aura), &burn).as_deref(),
+            Some("20 damage")
+        );
+        // An aura that reaches no friendly unit hurts enemies only.
+        let enemies_only = row(json!({
+            "affect_self": true, "effect_range": 20.0, "num_effected_friendly_units": 0,
+        }));
+        assert_eq!(self_damage(Some(&enemies_only), &burn), None);
+        // With no area, the user is hit whatever the friendly count, as in Wang Lang's
+        // Anguished Payback.
+        let payback = row(json!({
+            "affect_self": true, "effect_range": 0.0, "num_effected_friendly_units": 0,
+        }));
+        assert!(self_damage(Some(&payback), &drain).is_some());
+        // Without affect_self the user is never among the targets.
+        let other = row(json!({"affect_self": false, "effect_range": 0.0}));
+        assert_eq!(self_damage(Some(&other), &drain), None);
+        assert_eq!(self_damage(None, &drain), None);
+    }
+
+    #[test]
+    fn self_damaging_skills_stay_usable() {
+        let mut catalog = fixture();
+        let ability = |hurts_self: Option<&str>| Ability {
+            title: String::new(),
+            kind: String::new(),
+            icon: None,
+            conditions: Vec::new(),
+            active_while: Vec::new(),
+            generals: None,
+            target_conditions: Vec::new(),
+            stats: Vec::new(),
+            duration: None,
+            cooldown: None,
+            uses: None,
+            passive: true,
+            description: None,
+            effect_range: None,
+            cast_range: None,
+            targets: Vec::new(),
+            affected: (None, None),
+            affects: Vec::new(),
+            behaviours: Vec::new(),
+            stages: Vec::new(),
+            damage_scaled_for: None,
+            hurts_self: hurts_self.map(str::to_owned),
+        };
+        catalog
+            .abilities
+            .insert("drain".into(), ability(Some("133 damage every 1s")));
+        catalog.abilities.insert("rally".into(), ability(None));
+        for (skill, granted) in [("starter", "drain"), ("branch", "rally")] {
+            catalog.effects.insert(
+                (skill.into(), 1),
+                vec![SkillEffect {
+                    label: String::new(),
+                    scope: None,
+                    icon: None,
+                    ability: Some(granted.into()),
+                    scope_key: "character_to_character_own".into(),
+                    priority: 0,
+                }],
+            );
+        }
+        assert_eq!(catalog.hurts_self("starter"), Some("133 damage every 1s"));
+        assert_eq!(catalog.hurts_self("branch"), None);
+        let subtype = "3k_general_earth";
+        assert!(catalog.usable_by("starter", subtype, Mode::Romance, None));
+        assert!(catalog.usable_by("branch", subtype, Mode::Romance, None));
     }
 }

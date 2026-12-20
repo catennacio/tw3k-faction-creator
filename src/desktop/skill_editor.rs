@@ -302,6 +302,7 @@ impl Editor {
                 let ability = skill_ability(catalog, key);
                 filters.matches(key, skill, ability)
                     && (!filters.usable || catalog.usable_by(key, subtype, mode, weapon.as_deref()))
+                    && catalog.hurts_self(key).is_some() == filters.self_damaging
                     && filters
                         .scope
                         .is_none_or(|scope| skill_scopes(catalog, key).contains(&scope))
@@ -544,6 +545,13 @@ impl Editor {
                 cx,
             ))
             .child(super::catalog::filter_menu(
+                "Self-damaging",
+                vec![(false, "No"), (true, "Yes")],
+                filters.self_damaging,
+                |this, self_damaging| this.skill_filters.self_damaging = self_damaging,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
                 "Works on",
                 vec![
                     (None, "Anyone"),
@@ -673,7 +681,9 @@ impl Editor {
         let build = self.character();
         let mode = self.attribute_mode;
         let weapon = self.weapon_animation(mode);
-        let tags = if catalog.usable_by(key, &build.subtype, mode, weapon.as_deref()) {
+        let tags = if let Some(damage) = catalog.hurts_self(key) {
+            format!("Hurts its user, {damage} · {tags}")
+        } else if catalog.usable_by(key, &build.subtype, mode, weapon.as_deref()) {
             tags
         } else {
             format!("{} can't use · {tags}", class_name(&build.subtype))
@@ -1026,6 +1036,9 @@ pub(super) struct SkillFilters {
     enabled_if: Option<usize>,
     /// Only skills whose abilities the edited character's class can use in battle.
     usable: bool,
+    /// Only skills whose abilities hurt the character using them, rather than only those
+    /// whose abilities do not.
+    self_damaging: bool,
     /// `Some(true)` for abilities that work on generals only, `Some(false)` for those
     /// that work only on the units that are not generals.
     generals: Option<bool>,
