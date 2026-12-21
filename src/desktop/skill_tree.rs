@@ -77,9 +77,10 @@ impl Editor {
         Some((catalog, preset, saved))
     }
 
-    /// The level each skill node on the character sheet is learned at: its starting points,
+    /// The level each skill node on the character sheet is learned at: what the character
+    /// holds once the campaign starts, as the export sets it up for their starting rank,
     /// or with At lv10 on, every skill the tree can reach by rank 10 at its highest level.
-    /// The skill picker always shows the starting tree.
+    /// The skill picker always shows the starting points saved in the tree.
     pub(super) fn learned_levels<'a>(
         &self,
         catalog: &'a SkillCatalog,
@@ -88,19 +89,45 @@ impl Editor {
         picker: bool,
     ) -> std::collections::BTreeMap<&'a str, i64> {
         let mode = self.attribute_mode;
-        if self.attributes_at_lv10 && !picker {
-            catalog
-                .fully_learned(preset, saved, mode)
-                .into_iter()
-                .map(|(node, _, level)| (node.key(), level))
-                .collect()
-        } else {
+        let saved_points = || {
             preset
                 .nodes(mode)
                 .map(|node| (node.key(), node.starting_points(saved)))
                 .filter(|(_, points)| *points > 0)
                 .collect()
+        };
+        if picker {
+            return saved_points();
         }
+        if self.attributes_at_lv10 {
+            return catalog
+                .fully_learned(preset, saved, mode, self.character_starting_rank())
+                .into_iter()
+                .map(|(node, _, level)| (node.key(), level))
+                .collect();
+        }
+        let unsaved;
+        let project = match saved {
+            Some(tree) => tree,
+            None => {
+                unsaved = SkillTree {
+                    preset: preset.key().into(),
+                    replacements: Default::default(),
+                    starting_points: Default::default(),
+                };
+                &unsaved
+            }
+        };
+        crate::export::skill_trees::held_at_start(
+            catalog,
+            preset,
+            project,
+            mode,
+            self.character_starting_rank(),
+            self.seat() != super::Seat::Founder,
+        )
+        .map(|held| held.into_iter().filter(|(_, points)| *points > 0).collect())
+        .unwrap_or_else(|_| saved_points())
     }
 
     /// The Skills and Military tabs on the character sheet, each half the sheet's width.
@@ -540,9 +567,9 @@ pub(super) fn skill_details(
             return cards;
         };
         let at_lv10 = editor.attributes_at_lv10 && view == TreeView::Sheet;
-        let starting_points = if at_lv10 {
+        let starting_points = if view == TreeView::Sheet {
             editor
-                .learned_levels(catalog, preset, saved, view != TreeView::Sheet)
+                .learned_levels(catalog, preset, saved, false)
                 .get(node.key())
                 .copied()
                 .unwrap_or_default()

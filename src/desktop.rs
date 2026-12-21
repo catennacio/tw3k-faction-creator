@@ -61,6 +61,7 @@ mod name_generator;
 mod officer_card;
 mod officer_library;
 mod relationship_editor;
+mod save_repair_panel;
 mod skill_editor;
 mod skill_tree;
 mod text_size;
@@ -1314,6 +1315,26 @@ impl Editor {
         false
     }
 
+    /// Repair save: restores the skill points a campaign save lost. Characters of this
+    /// project's faction show by name.
+    fn open_save_repair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game) = self.library.as_ref().map(|library| library.game.clone()) else {
+            return;
+        };
+        let project = self.project_config();
+        let key = project.key();
+        let names = std::iter::once((format!("{key}_leader"), project.founder.name()))
+            .chain(
+                project
+                    .officers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, officer)| (crate::config::Officer::key(&key, index), officer.name())),
+            )
+            .collect();
+        save_repair_panel::open(game, names, window, cx);
+    }
+
     fn pick_game_folder(&mut self, cx: &mut Context<Self>) {
         let choice = choose_path(cx, "Choose the Three Kingdoms installation", true);
         cx.spawn(async move |entity, cx| {
@@ -1632,9 +1653,16 @@ impl Editor {
         self.exported = None;
         self.export_status = Some("Preparing the campaign…".into());
         let work = cx.background_executor().spawn(async move {
-            export::build(&game, config, &output, |message| {
+            let path = export::build(&game, config, &output, |message| {
                 let _ = send.try_send(message.to_owned());
-            })
+            })?;
+            // Keep the latest campaign save in step with the new pack, so skills swapped
+            // in slots a character learned stay learned.
+            let _ = send.try_send("Updating your latest save…".to_owned());
+            let save = crate::save_repair::update_latest_save(&game, &path)
+                .map_err(|error| format!("{error:#}"));
+            drop(send);
+            anyhow::Ok((path, save))
         });
         cx.spawn(async move |entity, cx| {
             while let Ok(message) = receive.recv().await {
@@ -1653,8 +1681,12 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     editor.exporting = false;
                     match result {
-                        Ok(path) => {
-                            editor.export_status = Some(format!("Exported {}", filename(&path)));
+                        Ok((path, save)) => {
+                            editor.export_status = Some(format!(
+                                "Exported {}.{}",
+                                filename(&path),
+                                save_update_note(&save)
+                            ));
                             editor.exported = Some(path);
                         }
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -2166,7 +2198,17 @@ impl Editor {
                             .justify_start()
                             .child("Game folder…")
                             .on_click(cx.listener(|this, _, _, cx| this.pick_game_folder(cx))),
-                    ),
+                    )
+                    .when(self.library.is_some(), |column| {
+                        column.child(
+                            control("repair-save", false)
+                                .justify_start()
+                                .child("Repair save…")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_save_repair(window, cx)
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -6978,6 +7020,52 @@ fn trimmed_image(bytes: Vec<u8>, aspect: Option<f32>) -> Vec<u8> {
     match cropped.write_to(&mut out, image::ImageFormat::Png) {
         Ok(()) => out.into_inner(),
         Err(_) => bytes,
+    }
+}
+
+/// What the export did to the latest campaign save, for the export status.
+fn save_update_note(
+    result: &Result<crate::save_repair::LatestSave, String>,
+) -> String {
+    use crate::save_repair::LatestSave;
+    let title = |path: &Path| {
+        let name = filename(path);
+        name.split_once('.').map_or(name, |(title, _)| title).to_owned()
+    };
+    match result {
+        Ok(LatestSave::Updated { save, report, .. }) => {
+            let swapped: u32 = report.iter().map(|c| c.swapped).sum();
+            let restored: u32 = report.iter().map(|c| c.restored).sum();
+            let mut changes = Vec::new();
+            if swapped > 0 {
+                changes.push(format!(
+                    "kept {swapped} swapped skill{} learned",
+                    if swapped == 1 { "" } else { "s" }
+                ));
+            }
+            if restored > 0 {
+                changes.push(format!(
+                    "restored {restored} skill point{}",
+                    if restored == 1 { "" } else { "s" }
+                ));
+            }
+            if changes.is_empty() {
+                changes.push("brought its skill trees in step".into());
+            }
+            format!(
+                " Updated your latest save “{}”: {}. Its original is in the app's save-backups folder.",
+                title(save),
+                changes.join(" and ")
+            )
+        }
+        Ok(LatestSave::InStep(save)) => {
+            format!(" Your latest save “{}” already matches it.", title(save))
+        }
+        Ok(LatestSave::NotFound) => String::new(),
+        Ok(LatestSave::PackNotActive) => {
+            " Saves were left as they are: the game's mod list does not turn this pack on.".into()
+        }
+        Err(error) => format!(" Your latest save was left as it was: {error}"),
     }
 }
 

@@ -540,7 +540,7 @@ impl AttributeCatalog {
                 Some(tree) => Some(catalog.resolve(tree, mode, starting_rank)?),
                 None => catalog.default_preset(&character.subtype, mode),
             };
-            preset.map(|preset| catalog.fully_learned(preset, project, mode))
+            preset.map(|preset| catalog.fully_learned(preset, project, mode, starting_rank))
         } else {
             None
         };
@@ -555,11 +555,24 @@ impl AttributeCatalog {
         } else if let Some(tree) = project {
             let (catalog, starting_rank) = skill_catalog.context("Missing campaign skill trees")?;
             let preset = catalog.resolve(tree, mode, starting_rank)?;
+            // What the character holds once the campaign starts, as the export sets it up.
+            let held = crate::export::skill_trees::held_at_start(
+                catalog,
+                preset,
+                tree,
+                mode,
+                starting_rank,
+                officer_gender.is_some(),
+            )?;
             let mut points = Points::default();
-            for (node, skill) in preset.starting(mode, tree) {
+            for node in preset.nodes(mode) {
+                let level = held.get(node.key()).copied().unwrap_or_default();
+                if level == 0 {
+                    continue;
+                }
                 if let Some(bonus) = self
                     .skill_effects
-                    .get(&(skill.into(), node.starting_points(Some(tree))))
+                    .get(&(node.chosen(Some(tree)).into(), level))
                 {
                     add(&mut points, &bonus[mode.index()]);
                 }

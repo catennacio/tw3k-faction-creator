@@ -8,6 +8,7 @@ pub mod export;
 pub mod game;
 pub mod portraits;
 pub mod relationships;
+pub mod save_repair;
 mod startpos;
 mod trom;
 mod unlocks;

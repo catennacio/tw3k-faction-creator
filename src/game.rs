@@ -194,6 +194,18 @@ fn creative_assembly_folders() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The player's Three Kingdoms campaign saves, newest first.
+pub fn campaign_saves() -> Vec<PathBuf> {
+    let mut saves: Vec<(Option<std::time::SystemTime>, PathBuf)> = creative_assembly_folders()
+        .into_iter()
+        .flat_map(|folder| read_dir(&folder.join("ThreeKingdoms").join("save_games")).collect::<Vec<_>>())
+        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("save")))
+        .map(|path| (modified(&path), path))
+        .collect();
+    saves.sort_by(|a, b| b.0.cmp(&a.0));
+    saves.into_iter().map(|(_, path)| path).collect()
+}
+
 /// The battle unit size the player has set in the game's options: 0 small, 1 medium,
 /// 2 large, 3 ultra, 4 extreme. The most recently saved preferences win.
 pub fn unit_size() -> Option<u8> {
@@ -225,17 +237,28 @@ pub fn unit_size() -> Option<u8> {
 /// most recently. Faction packs this app exports are left out, as the app reads the
 /// campaign without them. Empty when no mod list is found.
 pub fn active_mods() -> Vec<PathBuf> {
+    active_packs()
+        .into_iter()
+        .filter(|path| !is_own_export(path))
+        .collect()
+}
+
+/// The faction packs this app exported that the game has turned on.
+pub fn active_exports() -> Vec<PathBuf> {
+    active_packs()
+        .into_iter()
+        .filter(|path| is_own_export(path))
+        .collect()
+}
+
+/// Every pack the player's newest mod list turns on, in its order.
+fn active_packs() -> Vec<PathBuf> {
     let mut lists: Vec<_> = [launcher_mods(), mod_manager_mods()]
         .into_iter()
         .flatten()
         .collect();
     lists.sort_by_key(|(saved, _)| *saved);
-    let Some((_, mods)) = lists.pop() else {
-        return Vec::new();
-    };
-    mods.into_iter()
-        .filter(|path| !is_own_export(path))
-        .collect()
+    lists.pop().map(|(_, mods)| mods).unwrap_or_default()
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {

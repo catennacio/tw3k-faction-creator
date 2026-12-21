@@ -17,7 +17,7 @@ pub(crate) const LINKS: &str = "character_skill_node_links";
 const SKILLS: &str = "character_skills";
 const LEVELS: &str = "character_skill_level_details";
 const MODES: &str = "character_generation_template_game_mode_details";
-const MAX_RANK: u8 = 10;
+pub(crate) const MAX_RANK: u8 = 10;
 
 pub(crate) struct Skill {
     pub title: String,
@@ -349,11 +349,7 @@ impl Game {
             .filter_map(|path| open_pack(path).ok())
             .collect();
         let labels = skill_labels(self, overlays, &mods)?;
-        // The player's mods may change how many skill points each rank awards.
-        let rank_points = rank_points(&Sources::new(
-            &self.pack,
-            overlays.iter().copied().chain(mods.iter()),
-        ))?;
+        let rank_points = rank_points(&self.pack, overlays, &mods)?;
         let mut historical = BTreeMap::new();
         for row in source.effective(MODES, &["character_generation_template", "game_mode"])? {
             if let Some(officer) = recruits.get(field(&row, "character_generation_template")) {
@@ -377,29 +373,7 @@ impl Game {
                 }
             }
         }
-        let mut levels = BTreeMap::new();
-        for row in source.effective(
-            LEVELS,
-            &[
-                "skill_key",
-                "level",
-                "campaign_key",
-                "faction_key",
-                "subculture_key",
-            ],
-        )? {
-            if !matches!(field(&row, "campaign_key"), "" | CAMPAIGN)
-                || !field(&row, "faction_key").is_empty()
-                || !matches!(field(&row, "subculture_key"), "" | "3k_main_chinese")
-            {
-                continue;
-            }
-            let level = row["level"].as_i64().unwrap_or_default();
-            levels
-                .entry(field(&row, "skill_key").to_owned())
-                .and_modify(|max: &mut i64| *max = (*max).max(level))
-                .or_insert(level);
-        }
+        let levels = skill_levels(&source)?;
         let mut skills: BTreeMap<_, _> = source
             .effective(SKILLS, &["key"])?
             .into_iter()
@@ -792,9 +766,47 @@ fn stance_entries(bytes: &[u8]) -> Result<Vec<(String, String)>> {
     Ok(rows)
 }
 
-/// The skill points a general has received on reaching each rank, 1 to 10, counted
-/// from the campaign's experience tiers with the player's own mods applied.
-fn rank_points(source: &Sources<'_>) -> Result<BTreeMap<u8, u8>> {
+/// The highest level of each skill in the base campaign.
+pub(crate) fn skill_levels(source: &Sources<'_>) -> Result<BTreeMap<String, i64>> {
+    let mut levels = BTreeMap::new();
+    for row in source.effective(
+        LEVELS,
+        &[
+            "skill_key",
+            "level",
+            "campaign_key",
+            "faction_key",
+            "subculture_key",
+        ],
+    )? {
+        if !matches!(field(&row, "campaign_key"), "" | CAMPAIGN)
+            || !field(&row, "faction_key").is_empty()
+            || !matches!(field(&row, "subculture_key"), "" | "3k_main_chinese")
+        {
+            continue;
+        }
+        let level = row["level"].as_i64().unwrap_or_default();
+        levels
+            .entry(field(&row, "skill_key").to_owned())
+            .and_modify(|max: &mut i64| *max = (*max).max(level))
+            .or_insert(level);
+    }
+    Ok(levels)
+}
+
+/// The skill points a general has received by each rank, 1 to 10, in the campaign of
+/// `overlays` with the player's `mods`, highest priority first: the game applies the
+/// highest-priority mod's rows.
+pub(crate) fn rank_points(game: &Pack, overlays: &[&Pack], mods: &[Pack]) -> Result<BTreeMap<u8, u8>> {
+    budgets(&tier_rows(&Sources::new(
+        game,
+        overlays.iter().copied().chain(mods.iter()),
+    ))?)
+}
+
+/// The rows that award a general's skill points, one per rank: a campaign-specific or
+/// general-specific row wins over a generic one.
+fn tier_rows(source: &Sources<'_>) -> Result<Vec<Row>> {
     let rows = source.effective(
         "character_experience_skill_tiers",
         &[
@@ -806,9 +818,9 @@ fn rank_points(source: &Sources<'_>) -> Result<BTreeMap<u8, u8>> {
         ],
     )?;
     let mut tiers = BTreeMap::new();
-    for row in &rows {
-        let agent = field(row, "agent_key");
-        let campaign = field(row, "optional_campaign_key");
+    for row in rows {
+        let agent = field(&row, "agent_key");
+        let campaign = field(&row, "optional_campaign_key");
         if !matches!(agent, "" | "general")
             || !matches!(campaign, "" | CAMPAIGN)
             || row["for_army"].as_bool() != Some(false)
@@ -816,15 +828,25 @@ fn rank_points(source: &Sources<'_>) -> Result<BTreeMap<u8, u8>> {
         {
             continue;
         }
-        let rank: u8 = row["skill_rank"].as_i64().unwrap_or(-1).try_into()?;
-        let points: u8 = row["skill_points"].as_i64().unwrap_or(-1).try_into()?;
+        let rank = row["skill_rank"].as_i64().unwrap_or(-1);
         let specificity = (!campaign.is_empty(), !agent.is_empty());
         if tiers
             .get(&rank)
-            .is_none_or(|(current, _)| specificity > *current)
+            .is_none_or(|(current, _): &((bool, bool), Row)| specificity > *current)
         {
-            tiers.insert(rank, (specificity, points));
+            tiers.insert(rank, (specificity, row));
         }
+    }
+    Ok(tiers.into_values().map(|(_, row)| row).collect())
+}
+
+/// The skill points a general has received on reaching each rank, 1 to 10.
+fn budgets(rows: &[Row]) -> Result<BTreeMap<u8, u8>> {
+    let mut tiers = BTreeMap::new();
+    for row in rows {
+        let rank: u8 = row["skill_rank"].as_i64().unwrap_or(-1).try_into()?;
+        let points: u8 = row["skill_points"].as_i64().unwrap_or(-1).try_into()?;
+        tiers.insert(rank, points);
     }
     let first = tiers
         .keys()
@@ -834,7 +856,7 @@ fn rank_points(source: &Sources<'_>) -> Result<BTreeMap<u8, u8>> {
     let mut budgets = BTreeMap::new();
     let mut total = 0u8;
     for rank in 1..=10 {
-        let Some((_, points)) = tiers.get(&(first + rank - 1)) else {
+        let Some(points) = tiers.get(&(first + rank - 1)) else {
             break;
         };
         total = total
@@ -1805,20 +1827,119 @@ impl SkillCatalog {
         }
     }
 
+    /// Raises `initial`, the free points each node is created with, until those points and
+    /// every point the ranks award pay for the whole tree by the campaign's maximum rank.
+    /// The game awards too few points for a full tree, and no effect grants more, so the
+    /// shortfall becomes free starting levels. They go to the nodes nearest the start
+    /// whose links are already met and whose rank requirement the character starts above,
+    /// skipping `bought`, the nodes bought back at campaign start. Returns how many
+    /// levels it added, then how many the tree still lacks when too few nodes qualify.
+    pub fn complete_by_max_rank<'a>(
+        &self,
+        preset: &'a Preset,
+        project: Option<&SkillTree>,
+        mode: Mode,
+        starting_rank: u8,
+        initial: &mut BTreeMap<&'a str, i64>,
+        bought: &BTreeSet<&str>,
+    ) -> (i64, i64) {
+        let nodes: BTreeMap<_, _> = preset.nodes(mode).map(|node| (node.key(), node)).collect();
+        let order = self.reachable_in_order(preset, project, mode, None);
+        let levels = |node: &Node| {
+            self.skills
+                .get(node.chosen(project))
+                .map_or(0, |skill| skill.levels)
+        };
+        let held = |initial: &BTreeMap<&str, i64>, key: &str| initial.get(key).copied().unwrap_or(0);
+        let total: i64 = order
+            .iter()
+            .map(|key| nodes[key])
+            .filter(|node| node.visible() || held(initial, node.key()) > 0)
+            .map(|node| levels(node).max(held(initial, node.key())))
+            .sum();
+        let awarded = i64::from(self.rank_points.get(&MAX_RANK).copied().unwrap_or_default());
+        let mut shortfall = total - initial.values().sum::<i64>() - awarded;
+        let rules = preset.prerequisites(mode);
+        let mut learned: BTreeSet<&str> = initial
+            .iter()
+            .filter_map(|(&key, &points)| (points > 0).then_some(key))
+            .collect();
+        let mut added = 0;
+        for key in order {
+            if shortfall <= 0 {
+                break;
+            }
+            let node = nodes[key];
+            let room = levels(node) - held(initial, key);
+            if !node.visible()
+                || room <= 0
+                || bought.contains(key)
+                || self
+                    .skills
+                    .get(node.chosen(project))
+                    .is_none_or(|skill| skill.rank >= i64::from(starting_rank))
+                || rules.get(key).is_some_and(|rule| !rule.met(&learned))
+            {
+                continue;
+            }
+            let extra = room.min(shortfall);
+            *initial.entry(key).or_default() += extra;
+            shortfall -= extra;
+            added += extra;
+            learned.insert(key);
+        }
+        (added, shortfall.max(0))
+    }
+
+    /// The free points each node of a character created at `starting_rank` starts with:
+    /// its starting points, plus the levels [`Self::complete_by_max_rank`] adds.
+    pub fn starting_levels<'a>(
+        &self,
+        preset: &'a Preset,
+        project: Option<&SkillTree>,
+        mode: Mode,
+        starting_rank: u8,
+    ) -> BTreeMap<&'a str, i64> {
+        let mut initial = preset
+            .nodes(mode)
+            .map(|node| (node.key(), node.starting_points(project)))
+            .collect();
+        self.complete_by_max_rank(
+            preset,
+            project,
+            mode,
+            starting_rank,
+            &mut initial,
+            &BTreeSet::new(),
+        );
+        initial
+    }
+
     /// The skills a character holds at the campaign's maximum rank: the starting nodes,
     /// then the nodes the tree's links reach, nearest the start first, each at its
-    /// highest level, for as long as the preset's free points and every point the ranks
-    /// award last. A tree with more levels than that stops where the points run out.
+    /// highest level, for as long as the preset's free points, the levels
+    /// [`Self::complete_by_max_rank`] adds and every point the ranks award last. A tree
+    /// with more levels than that stops where the points run out.
     pub fn fully_learned<'a>(
         &'a self,
         preset: &'a Preset,
         project: Option<&'a SkillTree>,
         mode: Mode,
+        starting_rank: u8,
     ) -> Vec<(&'a Node, &'a str, i64)> {
         let nodes: BTreeMap<_, _> = preset.nodes(mode).map(|node| (node.key(), node)).collect();
-        let free: i64 = nodes.values().map(|node| node.points()).sum();
+        let mut innate: BTreeMap<_, _> = nodes.iter().map(|(&key, node)| (key, node.points())).collect();
+        let free: i64 = innate.values().sum();
+        let (bonus, _) = self.complete_by_max_rank(
+            preset,
+            project,
+            mode,
+            starting_rank,
+            &mut innate,
+            &BTreeSet::new(),
+        );
         let awarded = self.rank_points.get(&MAX_RANK).copied().unwrap_or_default();
-        let mut points = free.max(0) + i64::from(awarded);
+        let mut points = free.max(0) + bonus + i64::from(awarded);
         let mut learned = Vec::new();
         for key in self.reachable_in_order(preset, project, mode, None) {
             let node = nodes[key];
@@ -2107,27 +2228,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lv10_view_learns_only_what_the_ranks_pay_for() {
+    fn lv10_view_learns_the_whole_tree() {
         let mut catalog = fixture();
-        let preset = catalog.preset("preset", Mode::Historical).unwrap();
         let learned = |catalog: &SkillCatalog| -> Vec<String> {
+            let preset = catalog.preset("preset", Mode::Historical).unwrap();
             catalog
-                .fully_learned(preset, None, Mode::Historical)
+                .fully_learned(preset, None, Mode::Historical, 1)
                 .into_iter()
                 .map(|(node, ..)| node.key().to_owned())
                 .collect()
         };
         assert_eq!(learned(&catalog), ["starter", "backtrack"]);
+        // When the ranks award too few points, the shortfall starts free.
+        catalog.rank_points.insert(MAX_RANK, 0);
+        assert_eq!(learned(&catalog), ["starter", "backtrack"]);
+    }
+
+    #[test]
+    fn a_short_tree_starts_with_its_shortfall_free() {
+        let mut catalog = fixture();
         catalog.rank_points.insert(MAX_RANK, 0);
         let preset = catalog.preset("preset", Mode::Historical).unwrap();
-        assert_eq!(
-            catalog
-                .fully_learned(preset, None, Mode::Historical)
-                .into_iter()
-                .map(|(node, ..)| node.key())
-                .collect::<Vec<_>>(),
-            ["starter"]
+        let levels = catalog.starting_levels(preset, None, Mode::Historical, 1);
+        assert_eq!((levels["starter"], levels["backtrack"]), (1, 1));
+        // A node bought back at campaign start keeps its exported points.
+        let mut initial = levels.clone();
+        initial.insert("backtrack", 0);
+        let bought = BTreeSet::from(["backtrack"]);
+        let (added, _) = catalog.complete_by_max_rank(
+            preset,
+            None,
+            Mode::Historical,
+            1,
+            &mut initial,
+            &bought,
         );
+        assert_eq!((added, initial["backtrack"]), (0, 0));
     }
 
     #[test]

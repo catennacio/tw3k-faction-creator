@@ -23,6 +23,11 @@ pub struct Node {
 }
 
 impl Node {
+    /// Where the record ends in its document's data.
+    pub(crate) fn end(&self) -> usize {
+        self.end
+    }
+
     pub fn fields(&self) -> &[Node] {
         self.groups.first().map_or(&[], Vec::as_slice)
     }

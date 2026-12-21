@@ -315,14 +315,12 @@ pub fn join(mut records: Vec<u8>, prefix: &[u8], strings: &Strings) -> Result<Ve
 pub fn open_world(records: &[u8], marker: usize) -> Result<Vec<u8>> {
     // The world's size follows the data as a full 32-bit integer (190 CE) or, in
     // some campaigns such as 194 CE, packed into 24 bits.
-    let (end, expected) = [
-        (15, [0x80, 0x28, 0x0c, 0x08]),
-        (14, [0x80, 0x28, 0x0b, 0x18]),
-    ]
+    // The info record's name index differs between start positions and saves.
+    let (end, expected) = [(15, [0x0c, 0x08]), (14, [0x0b, 0x18])]
     .into_iter()
     .find_map(|(length, header)| {
         let end = records.len().checked_sub(length)?;
-        records[end..].starts_with(&header).then_some((end, length))
+        (records[end] == 0x80 && records[end + 2..].starts_with(&header)).then_some((end, length))
     })
     .map(|(end, length)| -> Result<(usize, u32)> {
         let expected = if length == 15 {

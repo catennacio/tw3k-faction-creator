@@ -54,17 +54,14 @@ impl SkillTrees {
                 .resolve(project, mode, starting_rank)
                 .with_context(|| format!("Set {character}'s {} skill tree", mode.label()))?;
             let key = tree_key(character, mode);
-            let plan = original_balances.get(&mode).and_then(|&(budget, unspent)| {
-                opening_points(
-                    preset,
-                    catalog,
-                    project,
-                    mode,
-                    starting_rank,
-                    budget,
-                    unspent,
-                )
-            });
+            let (initial, plan) = exported_levels(
+                preset,
+                catalog,
+                project,
+                mode,
+                starting_rank,
+                original_balances.get(&mode).copied(),
+            )?;
             let mut set_row = preset.row.clone();
             set(&mut set_row, "key", key.as_str());
             // Generation templates and the founder record reference these sets directly.
@@ -79,14 +76,7 @@ impl SkillTrees {
                 set(&mut row, "key", id.as_str());
                 set(&mut row, "character_skill_node_set_key", key.as_str());
                 set(&mut row, "character_skill_key", node.chosen(Some(project)));
-                set(
-                    &mut row,
-                    "points_on_creation",
-                    plan.as_ref().map_or_else(
-                        || node.starting_points(Some(project)),
-                        |(initial, _)| initial[node.key()],
-                    ),
-                );
+                set(&mut row, "points_on_creation", initial[node.key()]);
                 ids.insert(node.key(), id);
                 self.nodes.push(row);
             }
@@ -98,7 +88,7 @@ impl SkillTrees {
                 set(&mut row, "child_key", child.as_str());
                 self.links.push(row);
             }
-            if let Some((_, Some(plan))) = plan {
+            if let Some(plan) = plan {
                 self.opening
                     .entry(character.into())
                     .or_default()
@@ -125,6 +115,111 @@ impl SkillTrees {
         }
         Ok(self.opening)
     }
+}
+
+/// The points each node is exported with and the purchases that buy the rest at campaign
+/// start, for a character of `rank`. `balance`, the points the rank awards and those a
+/// copied opening build leaves unspent, is `None` for the founder, whose record lists its
+/// starting skills itself.
+fn exported_levels<'a>(
+    preset: &'a Preset,
+    catalog: &SkillCatalog,
+    project: &SkillTree,
+    mode: Mode,
+    rank: u8,
+    balance: Option<(u8, u8)>,
+) -> Result<(BTreeMap<&'a str, i64>, Option<OpeningSkills>)> {
+    let plan = balance.and_then(|(budget, unspent)| {
+        opening_points(preset, catalog, project, mode, rank, budget, unspent)
+    });
+    // Nodes the plan buys back at campaign start keep their exported points.
+    let (initial, plan) = match plan {
+        Some((initial, plan)) => (initial, plan),
+        None => (
+            preset
+                .nodes(mode)
+                .map(|node| (node.key(), node.starting_points(Some(project))))
+                .collect(),
+            None,
+        ),
+    };
+    complete_tree(preset, catalog, project, mode, rank, initial, plan)
+}
+
+/// The level each node holds once the campaign has started, as the export sets the
+/// character up: its exported points, then what the opening purchases buy. An officer of
+/// `rank` spends every point the rank awards; the founder starts at rank 1.
+pub(crate) fn held_at_start<'a>(
+    catalog: &SkillCatalog,
+    preset: &'a Preset,
+    project: &SkillTree,
+    mode: Mode,
+    rank: u8,
+    officer: bool,
+) -> Result<BTreeMap<&'a str, i64>> {
+    let balance = officer.then(|| (catalog.rank_points.get(&rank).copied().unwrap_or(0), 0));
+    let rank = if officer { rank } else { 1 };
+    let (mut held, plan) = exported_levels(preset, catalog, project, mode, rank, balance)?;
+    for (skill, level) in plan.iter().flat_map(|plan| &plan.purchases) {
+        if let Some(node) = preset
+            .nodes(mode)
+            .find(|node| node.chosen(Some(project)) == skill)
+        {
+            held.insert(node.key(), *level);
+        }
+    }
+    Ok(held)
+}
+
+/// Tops up the free points in `initial` until they and every point the ranks award
+/// cover the whole tree by the campaign's maximum rank, whatever rank the character
+/// starts at: a character of rank `r` also receives the points ranks 1 to `r` award, which
+/// `plan` spends at campaign start. A node bought back at campaign start is not yet
+/// learned when the character is created, so the nodes behind it cannot start free. When
+/// the top-up stops there, the earliest purchase becomes free instead, leaving its point
+/// for the player, and the top-up goes on from it.
+fn complete_tree<'a>(
+    preset: &'a Preset,
+    catalog: &SkillCatalog,
+    project: &SkillTree,
+    mode: Mode,
+    rank: u8,
+    mut initial: BTreeMap<&'a str, i64>,
+    mut plan: Option<OpeningSkills>,
+) -> Result<(BTreeMap<&'a str, i64>, Option<OpeningSkills>)> {
+    let node_of = |skill: &str| {
+        preset
+            .nodes(mode)
+            .find(|node| node.chosen(Some(project)) == skill)
+            .map(skills::Node::key)
+    };
+    loop {
+        let bought: BTreeSet<&str> = plan
+            .iter()
+            .flat_map(|plan| &plan.purchases)
+            .filter_map(|(skill, _)| node_of(skill))
+            .collect();
+        let (_, short) = catalog.complete_by_max_rank(
+            preset,
+            Some(project),
+            mode,
+            rank,
+            &mut initial,
+            &bought,
+        );
+        let Some(opening) = plan.as_mut().filter(|plan| short > 0 && !plan.purchases.is_empty())
+        else {
+            break;
+        };
+        let (skill, level) = opening.purchases.remove(0);
+        let node = node_of(&skill).context("Missing purchased skill node")?;
+        initial.insert(node, level);
+        opening.unspent += 1;
+        if opening.purchases.is_empty() {
+            plan = None;
+        }
+    }
+    Ok((initial, plan))
 }
 
 /// How the starting nodes become the skills a character of `rank` holds. The game grants
@@ -229,9 +324,13 @@ pub(super) fn patch_founder(
     bytes: &[u8],
     character: &str,
     mode: Mode,
+    catalog: &SkillCatalog,
     preset: &Preset,
     project: &SkillTree,
 ) -> Result<Vec<u8>> {
+    // The founder starts at rank 1 and is created from this record, not from the tree's
+    // points on creation, so it lists the same levels the exported tree starts with.
+    let levels = catalog.starting_levels(preset, Some(project), mode, 1);
     let (frontend, world) = trom::campaign_documents(bytes)?;
     let founder = world.record("PERSISTENT_CHARACTER", 10, character)?;
     let skills = world.one(founder, "CAMPAIGN_SKILLS")?;
@@ -242,7 +341,8 @@ pub(super) fn patch_founder(
     let mut edit = Edit::new(&world);
     edit.replace_text(set, &tree_key(character, mode));
     let mut learned = Vec::new();
-    for (node, skill) in preset.starting(mode, project) {
+    for node in preset.nodes(mode).filter(|node| levels[node.key()] > 0) {
+        let skill = node.chosen(Some(project));
         let (tier, indent) = node.position();
         ensure!(
             tier >= 0. && tier.fract() == 0.,
@@ -252,7 +352,7 @@ pub(super) fn patch_founder(
         row.extend(integer(tier as u32));
         row.push(0x0a); // CAAB 32-bit float
         row.extend((indent as f32).to_le_bytes());
-        row.extend(integer(u32::try_from(node.starting_points(Some(project)))?));
+        row.extend(integer(u32::try_from(levels[node.key()])?));
         learned.push(row);
     }
     let learned = edit.array_like(block, &learned)?;
@@ -293,6 +393,49 @@ mod tests {
         assert_eq!((initial["starter"], initial["backtrack"]), (1, 0));
         assert_eq!(plan.purchases, [("backtrack".to_owned(), 1)]);
         assert_eq!(plan.unspent, 2);
+    }
+
+    #[test]
+    fn a_higher_starting_rank_still_learns_the_whole_tree() {
+        // Rank 3 awards 2 points, spent on the chain at campaign start, and rank 10 only 1
+        // in all: the root alone is free, so the tree is 1 point short. The child sits
+        // behind the bought parent, so the parent starts free instead and its point stays
+        // unspent for the child.
+        let mut catalog = skills::tests::chain_fixture();
+        catalog.rank_points.insert(skills::MAX_RANK, 1);
+        let mode = Mode::Historical;
+        let preset = catalog.preset("preset", mode).unwrap();
+        let project = tree(&[("parent", 1), ("child", 1)]);
+        let (initial, plan) = opening_points(preset, &catalog, &project, mode, 3, 2, 0).unwrap();
+        let (initial, plan) =
+            complete_tree(preset, &catalog, &project, mode, 3, initial, plan).unwrap();
+        let plan = plan.unwrap();
+        assert_eq!(
+            (initial["root"], initial["parent"], initial["child"]),
+            (1, 1, 0)
+        );
+        assert_eq!(plan.purchases, [("child".to_owned(), 1)]);
+        assert_eq!(plan.unspent, 1);
+        // Free points and every point by rank 10 cover all three nodes.
+        assert_eq!(initial.values().sum::<i64>() + 1, 3);
+    }
+
+    #[test]
+    fn the_sheet_shows_what_the_starting_rank_pays_for() {
+        let catalog = skills::tests::chain_fixture();
+        let mode = Mode::Historical;
+        let preset = catalog.preset("preset", mode).unwrap();
+        let project = tree(&[("parent", 1)]);
+        let held = |rank, officer| {
+            let held = held_at_start(&catalog, preset, &project, mode, rank, officer).unwrap();
+            ["root", "parent", "child"].map(|key| held.get(key).copied().unwrap_or_default())
+        };
+        // Rank 1 awards nothing, so an officer keeps only the free root.
+        assert_eq!(held(1, true), [1, 0, 0]);
+        // The founder's record lists the chosen skill itself.
+        assert_eq!(held(1, false), [1, 1, 0]);
+        // Rank 3 awards 2 points: the chosen parent is bought, one point stays unspent.
+        assert_eq!(held(3, true), [1, 1, 0]);
     }
 
     #[test]

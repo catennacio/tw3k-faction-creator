@@ -11,7 +11,7 @@ use serde_json::Value;
 #[cfg(test)]
 mod campaign_tests;
 mod officers;
-mod skill_trees;
+pub(crate) mod skill_trees;
 mod starting_inventory;
 use crate::game::historical_officers::{self, RecruitCatalog};
 
@@ -300,6 +300,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 &generated,
                 &founder_key,
                 mode,
+                catalog,
                 catalog.resolve(project, mode, 1)?,
                 project,
             )
