@@ -1022,7 +1022,7 @@ pub(super) enum SkillKind {
 }
 
 /// The skill popup's filters.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct SkillFilters {
     kind: Option<SkillKind>,
     ability_group: Option<&'static str>,
@@ -1042,6 +1042,23 @@ pub(super) struct SkillFilters {
     /// `Some(true)` for abilities that work on generals only, `Some(false)` for those
     /// that work only on the units that are not generals.
     generals: Option<bool>,
+}
+
+impl Default for SkillFilters {
+    /// Every skill the edited character can use without hurting themselves.
+    fn default() -> Self {
+        Self {
+            kind: None,
+            ability_group: None,
+            element: None,
+            unique: None,
+            scope: None,
+            enabled_if: None,
+            usable: true,
+            self_damaging: false,
+            generals: None,
+        }
+    }
 }
 
 impl SkillFilters {
