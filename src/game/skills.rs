@@ -1191,10 +1191,10 @@ impl Game {
             }
         }
         // A phase's stat changes, and what else it does, with `suffix` after each stat.
-        let phase_effects = |phase: &str,
-                             suffix: &str,
-                             lines: &mut Vec<(String, String)>,
-                             behaviours: &mut Vec<String>| {
+        let own_effects = |phase: &str,
+                           suffix: &str,
+                           lines: &mut Vec<(String, String)>,
+                           behaviours: &mut Vec<String>| {
             for stat in stats.get(phase).into_iter().flatten() {
                 let name = field(stat, "stat");
                 let value = stat["value"].as_f64().unwrap_or_default();
@@ -1216,7 +1216,7 @@ impl Game {
                                 .trim_start_matches("stat_"),
                         )
                     });
-                lines.push((shown, format!("{label}{suffix}")));
+                lines.push((shown, format!("{}{suffix}", label.trim_end())));
             }
             for label in attributes.get(phase).into_iter().flatten() {
                 add(behaviours, format!("{label}{suffix}"));
@@ -1262,9 +1262,30 @@ impl Game {
             if phase["imbue_ignition"].as_i64().is_some_and(|n| n > 0) {
                 add(behaviours, "Attacks set targets on fire".to_owned());
             }
-            let contact = field(phase, "imbue_contact");
-            if !contact.is_empty() {
+        };
+        // A phase's own effects, then those its attacks put on whoever they hit.
+        let phase_effects = |phase: &str,
+                             suffix: &str,
+                             lines: &mut Vec<(String, String)>,
+                             behaviours: &mut Vec<String>| {
+            own_effects(phase, suffix, lines, behaviours);
+            let contact = phase_rows
+                .get(phase)
+                .map_or("", |phase| field(phase, "imbue_contact"));
+            if contact.is_empty() {
+                return;
+            }
+            let before = lines.len() + behaviours.len();
+            own_effects(contact, " on hit", lines, behaviours);
+            // A contact effect with nothing to show is at least named.
+            if lines.len() + behaviours.len() == before {
                 add(behaviours, format!("Attacks inflict {}", words(contact)));
+            } else if let Some(duration) = phase_rows
+                .get(contact)
+                .and_then(|phase| phase["duration"].as_f64())
+                .filter(|t| *t > 0.)
+            {
+                add(behaviours, format!("On-hit effects last {duration}s"));
             }
         };
         // What a fired projectile does: its damage, explosion, and effects on hit. `volleys`
@@ -2096,6 +2117,22 @@ pub(crate) mod tests {
             ]
         );
         assert!(stance_entries(&bytes[..bytes.len() - 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed Three Kingdoms"]
+    fn abilities_spell_out_what_their_attacks_inflict() -> Result<()> {
+        let game = Game::open(&super::super::discover_game().context("Three Kingdoms")?)?;
+        let catalog = game.skill_trees(&[])?;
+        let strike = &catalog.abilities["3k_dlc04_ability_hidden_strike"];
+        // Enabled mods may change the figures, but not what the strike does.
+        let has = |test: &dyn Fn(&str) -> bool| strike.behaviours.iter().any(|b| test(b));
+        assert!(strike.stats.iter().any(|(_, label)| label == "Speed on hit"));
+        assert!(has(&|b| b == "Hidden from the enemy"));
+        assert!(has(&|b| b.starts_with("Deals ") && b.ends_with(" on hit")));
+        assert!(has(&|b| b.starts_with("On-hit effects last ")));
+        assert!(!has(&|b| b.starts_with("Attacks inflict")));
         Ok(())
     }
 
