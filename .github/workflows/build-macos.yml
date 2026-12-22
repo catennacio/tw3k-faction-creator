@@ -20,8 +20,9 @@ permissions:
 jobs:
   build:
     name: Apple Silicon
-    runs-on: macos-15
-    timeout-minutes: 45
+    # An Intel machine cross-builds the Apple Silicon app: GitHub is often short of arm64 Macs.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
 
     steps:
       - name: Check out TW3K Faction Creator
@@ -32,8 +33,7 @@ jobs:
 
       - name: Prepare Rust and Xcode
         run: |
-          test "$(uname -m)" = arm64
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
           rustc +stable -vV
           xcodebuild -version
           if ! xcrun --sdk macosx metal --version; then
@@ -42,7 +42,7 @@ jobs:
           xcrun --sdk macosx metal --version
 
       - name: Build the desktop app
-        run: cargo +stable build --release --locked --bin tw3k-faction-creator
+        run: cargo +stable build --release --locked --target aarch64-apple-darwin --bin tw3k-faction-creator
 
       - name: Package and verify the app bundle
         run: |
@@ -50,10 +50,10 @@ jobs:
           contents="$app/Contents"
           iconset="$RUNNER_TEMP/TW3KFactionCreator.iconset"
           mkdir -p "$contents/MacOS" "$contents/Resources" "$iconset"
-          install -m 755 target/release/tw3k-faction-creator "$contents/MacOS/tw3k-faction-creator"
+          install -m 755 target/aarch64-apple-darwin/release/tw3k-faction-creator "$contents/MacOS/tw3k-faction-creator"
           lipo "$contents/MacOS/tw3k-faction-creator" -verify_arch arm64
-          version_line=$("$contents/MacOS/tw3k-faction-creator" --version)
-          version=${version_line##* }
+          # The Intel machine cannot run the arm64 app, so the version comes from Cargo.toml.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
           cat > "$contents/Info.plist" <<EOF
@@ -82,7 +82,6 @@ jobs:
           plutil -lint "$contents/Info.plist"
           codesign --force --sign - --timestamp=none "$app"
           codesign --verify --strict "$app"
-          "$contents/MacOS/tw3k-faction-creator" --version
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/TW3K-Faction-Creator-macOS-arm64.zip"
 
       - name: Upload the test build
